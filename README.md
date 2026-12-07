@@ -1,232 +1,70 @@
-<h1 align="center">
-  <img src="./asset/logo.png" width="40" alt="logo"> HERMES
-</h1>
-<p align="center">
-  <b>[ACL 2026] KV Cache as Hierarchical Memory for Efficient Streaming Video Understanding</b>
-</p>
+## 1. 服务器环境（实测）
 
-<div align="center">
+| 项 | 值 |
+|---|---|
+| 操作系统 | Ubuntu **20.04.6 LTS** (Focal) |
+| 内核 | `5.4.0-216-generic` |
+| CPU | 2× Intel Xeon Gold 6248R @ 3.00 GHz，**96 线程** |
+| 内存 | **754 GiB**（可用约 710 GiB） |
+| GPU | **8 × NVIDIA GeForce RTX 3090（24,576 MiB 各）** |
+| 系统 CUDA 工具链 | nvcc 12.6（V12.6.77）；PyTorch 自带 cu124 运行时 |
+| Shell | bash，conda 24.5.0 |
 
-[![Project Page](https://img.shields.io/badge/Project-Page-blue)](https://hermes-streaming.github.io/)
-[![Paper](https://img.shields.io/badge/Paper-Arxiv-red)](https://arxiv.org/abs/2601.14724)
-[![HF Paper](https://img.shields.io/badge/Dataset-HuggingFace-yellow)](https://huggingface.co/papers/2601.14724)
+## 2. Conda 环境
 
-</div>
+| 项 | 值 |
+|---|---|
+| 环境名 | **`qwen35-tf-fla`** |
+| 路径 | `/home/huangboran/anaconda3/envs/qwen35-tf-fla` |
+| 解释器 | `/home/huangboran/anaconda3/envs/qwen35-tf-fla/bin/python` |
+| Python | **3.11.18** |
+| 体积 | 6.2 GB |
+| 包数 | 102（conda 视角）/ 74（pip 视角） |
 
-## 🔥 News
-- **[2026.04.06]** HERMES is accepted to ACL 2026 Main 🎉
-- **[2026.03.23]** Full code released!
-- **[2025.01.23]** HERMES reached **#3 Paper of the day** on [Hugging Face Daily Papers](https://huggingface.co/papers/2601.14724)!
-- **[2025.01.21]** HERMES is available on [arXiv](https://arxiv.org/abs/2601.14724).
-
-
-## 🛠️ Installation
-
-For **LLaVA** model inference:
-```bash
-conda create -n hermes-llava python=3.12 -y
-conda activate hermes-llava
-pip install -r requirements_llava.txt
-pip install flash-attn --no-build-isolation
-```
-
-For **Qwen2.5-VL** model inference:
-```bash
-conda create -n hermes-qwen python=3.12 -y
-conda activate hermes-qwen
-pip install -r requirements_qwen.txt
-pip install flash-attn --no-build-isolation
-```
-
-
-## 📦 Preparation
-
-### Model Preparation
-
-Create a `models` directory and download the model weights from HuggingFace:
+### 激活
 
 ```bash
-mkdir models
+source /home/huangboran/anaconda3/etc/profile.d/conda.sh
+conda activate qwen35-tf-fla
 ```
+### 关键版本
 
-We support the following models (choose one or more):
+| 包 | 版本 |
+|---|---|
+| **torch** | **2.6.0**（+cu124） |
+| **transformers** | **5.17.0** |
+| **flash-linear-attention** (`fla`) | **0.3.0** |
+| **causal-conv1d** | **1.7.0** |
+| triton | 3.2.0 |
+| numpy | 2.4.6 |
+| tokenizers | 0.23.3 |
+| safetensors | 0.8.0 |
+| huggingface-hub | 1.33.0 |
+| einops | 0.8.2 |
+| pillow | 13.0.0 |
+| regex | 2026.11.30 
+完整快照见 [`conda_list.txt`](conda_list.txt)
 
-| Model Family | Model | HuggingFace Link |
-|:---:|:---:|:---:|
-| LLaVA-OneVision | llava-onevision-qwen2-0.5b-ov-hf | [llava-hf/llava-onevision-qwen2-0.5b-ov-hf](https://huggingface.co/llava-hf/llava-onevision-qwen2-0.5b-ov-hf) |
-| LLaVA-OneVision | llava-onevision-qwen2-7b-ov-hf | [llava-hf/llava-onevision-qwen2-7b-ov-hf](https://huggingface.co/llava-hf/llava-onevision-qwen2-7b-ov-hf) |
-| LLaVA-OneVision | llava-onevision-qwen2-72b-ov-hf | [llava-hf/llava-onevision-qwen2-72b-ov-hf](https://huggingface.co/llava-hf/llava-onevision-qwen2-72b-ov-hf) |
-| Qwen2.5-VL | Qwen2.5-VL-3B-Instruct | [Qwen/Qwen2.5-VL-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct) |
-| Qwen2.5-VL | Qwen2.5-VL-7B-Instruct | [Qwen/Qwen2.5-VL-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct) |
-| Qwen2.5-VL | Qwen2.5-VL-32B-Instruct | [Qwen/Qwen2.5-VL-32B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-32B-Instruct) |
+## 3. 模型与数据
 
+| 项 | 路径 |
+|---|---|
+| 模型 | `/home/huangboran/HERMES/models/Qwen3.5-4B`（8.8 GB，bf16） |
+| 数据集 | `/home/huangboran/jiasu/StreamingBench`（190 GB） |
+| 标注 CSV | `.../StreamingBench/annotations/Real_Time_Visual_Understanding.csv` |
+| 视频 | `.../StreamingBench/Real_Time_Visual_Understanding/sample_<N>/video.mp4` |
 
-### Data Preparation
-
-Download the benchmark videos from their official sources and place them according to the paths specified in the annotation files:
-
-**Streaming Benchmarks:**
-
-| Benchmark | Video Path | Official Source |
-|:---:|:---:|:---:|
-| StreamingBench | `/data/streamingbench/videos/` | 🤗 [StreamingBench](https://huggingface.co/datasets/mjuicem/StreamingBench) |
-| OVO-Bench | `/data/ovobench/videos/` | 🤗 [OVO-Bench](https://huggingface.co/datasets/JoeLeelyf/OVO-Bench) |
-| RVS-Ego | `/data/rvs/ego/videos/` | 🤗 [RVS](https://huggingface.co/datasets/Becomebright/RVS) |
-| RVS-Movie | `/data/rvs/movie/videos/` | 🤗 [RVS](https://huggingface.co/datasets/Becomebright/RVS) |
-
-**Offline Benchmarks:**
-
-| Benchmark | Video Path | Official Source |
-|:---:|:---:|:---:|
-| VideoMME | `/data/videomme/videos/` | 🤗 [VideoMME](https://huggingface.co/datasets/lmms-lab/Video-MME) |
-| MVBench | `/data/mvbench/videos/` | 🤗 [MVBench](https://huggingface.co/datasets/OpenGVLab/MVBench) |
-| EgoSchema | `/data/egoschema/videos/` | 🤗 [EgoSchema](https://huggingface.co/datasets/lmms-lab/egoschema) |
-
-The annotation JSON files contain the same information as officially provided, with formatting adjustments to adapt to our codebase.
-
-After preparation, the project structure should look like this:
+### Qwen3.5-4B 架构（实测自 `config.json`）
 
 ```
-HERMES/
-├── asset/
-│   └── logo.png
-├── data/
-│   ├── egoschema/
-│   │   ├── videos/
-│   │   └── egoschema.json
-│   ├── mvbench/
-│   │   ├── videos/
-│   │   └── mvbench.json
-│   ├── ovobench/
-│   │   ├── videos/
-│   │   └── ovobench_realtime_backeward.json
-│   ├── rvs/
-│   │   ├── ego/
-│   │   │   ├── videos/
-│   │   │   └── ego4d_oe.json
-│   │   └── movie/
-│   │       ├── videos/
-│   │       └── movienet_oe.json
-│   ├── streamingbench/
-│   │   ├── videos/
-│   │   └── streamingbench_realtime.json
-│   └── videomme/
-│       ├── videos/
-│       └── videomme.json
-├── eval/
-│   ├── eval_multiple_choice.py
-│   └── eval_open_ended.py
-├── inference/
-│   ├── abstract_hermes.py
-│   ├── llavaov_hermes.py
-│   ├── qwenvl_hermes.py
-│   ├── reindex_1d.py
-│   └── reindex_3d.py
-├── models/
-│   ├── llava-onevision-qwen2-0.5b-ov-hf/
-│   ├── llava-onevision-qwen2-7b-ov-hf/
-│   ├── llava-onevision-qwen2-72b-ov-hf/
-│   ├── Qwen2.5-VL-3B-Instruct/
-│   ├── Qwen2.5-VL-7B-Instruct/
-│   └── Qwen2.5-VL-32B-Instruct/
-├── scripts/
-│   └── run_infer.sh
-├── video_qa/
-│   ├── base.py
-│   ├── hermes_vqa.py
-│   └── run_infer.py
-├── LICENSE
-├── README.md
-├── requirements_llava.txt
-└── requirements_qwen.txt
-```
-
-
-## 🚀 Inference
-
-Simply run the inference script:
-
-```bash
-bash scripts/run_infer.sh
-```
-
-Here is the content of `scripts/run_infer.sh`:
-
-```bash
-export PYTHONPATH=$(cd "$(dirname "$0")/.." && pwd):$PYTHONPATH
-
-num_chunks=8
-model=llava_ov_7b
-dataset=streamingbench
-
-python video_qa/run_infer.py \
-    --num_chunks $num_chunks \
-    --model ${model} \
-    --dataset ${dataset} \
-    --sample_fps 0.5 \
-    --kv_size 6000
-```
-
-**Arguments:**
-
-| Argument | Description |
-|:---|:---|
-| `model` | Model to use. Options: `llava_ov_0.5b`, `llava_ov_7b`, `llava_ov_72b`, `qwen2.5_vl_3b`, `qwen2.5_vl_7b`, `qwen2.5_vl_32b` |
-| `dataset` | Benchmark dataset. Options: `videomme`, `mvbench`, `egoschema`, `rvs_ego`, `rvs_movie`, `ovobench`, `streamingbench` |
-| `num_chunks` | Number of parallel processes for evaluation, typically set to the number of GPUs |
-| `sample_fps` | Frame sampling rate (frames per second) from the video |
-| `kv_size` | Maximum KV cache size for HERMES hierarchical memory management |
-| `only_eval` | If set, skip inference and only run evaluation on existing results |
-
-
-## 📊 Evaluation
-
-The evaluation scripts compute metrics on the inference results:
-
-- **Multiple-choice benchmarks** (VideoMME, MVBench, EgoSchema, OVBench, StreamingBench) are evaluated by `eval/eval_multiple_choice.py`, which takes a subcommand as its first argument:
-
-| Subcommand | Description | Used by |
-|:---|:---|:---|
-| `general` | Compute overall accuracy, task-specific breakdown (auto-detects OVBench / StreamingBench), and prediction error analysis | MVBench, OVBench, StreamingBench, VideoMME |
-| `videomme` | Report accuracy broken down by video duration (short / medium / long) | VideoMME |
-| `egoschema` | Generate EgoSchema submission CSV file | EgoSchema |
-
-```bash
-python eval/eval_multiple_choice.py general --results_path results/llava_ov_7b/streamingbench/fps0.5-kv6000/results.csv
-```
-
-- **Open-ended benchmarks** (RVS-Ego, RVS-Movie) are evaluated by `eval/eval_open_ended.py`, which uses GPT for answer scoring:
-
-```bash
-python eval/eval_open_ended.py \
-    --pred_path results/llava_ov_7b/rvs_ego/fps0.5-kv6000/results.csv \
-    --output_dir results/llava_ov_7b/rvs_ego/fps0.5-kv6000/tmp \
-    --output_json results/llava_ov_7b/rvs_ego/fps0.5-kv6000/results.json
-```
-
-
-## 📧 Contact
-
-For any questions regarding the paper or the technical implementation, please feel free to contact haowei.zhang123@gmail.com
-
-
-## 🙏 Acknowledgements
-
-Our codebase is built upon [ReKV](https://github.com/Becomebright/ReKV). We gratefully acknowledge their contributions to the community.
-
-
-## 📝 Citation
-
-If you find our work useful for research, please cite our paper and give us a precious star 😄:
-
-```bibtex
-@misc{zhang2026hermeskvcachehierarchical,
-      title={HERMES: KV Cache as Hierarchical Memory for Efficient Streaming Video Understanding}, 
-      author={Haowei Zhang and Shudong Yang and Jinlan Fu and See-Kiong Ng and Xipeng Qiu},
-      year={2026},
-      eprint={2601.14724},
-      archivePrefix={arXiv},
-      primaryClass={cs.CV},
-      url={https://arxiv.org/abs/2601.14724}, 
-}
+num_hidden_layers      32
+layer_types            linear_attention × 24 (GDN)  +  full_attention × 8
+                       全注意力层在索引 3,7,11,15,19,23,27,31（full_attention_interval=4）
+hidden_size            2560
+head_dim               256      num_attention_heads 16    num_key_value_heads 4
+linear_num_key_heads   16       linear_num_value_heads 32
+linear_key_head_dim    128      linear_value_head_dim   128
+linear_conv_kernel_dim 4
+max_position_embeddings 262144
+vision: depth 24, patch 16, spatial_merge 2, temporal_patch 2, out_hidden 2560
 ```
