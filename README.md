@@ -104,3 +104,19 @@ CUDA_VISIBLE_DEVICES=0 bash scripts/run_repro.sh \
 python -m unittest repro.test_affine
 bash scripts/run_repro.sh --tiny --blocks 8 --window 3 --rebase-limit 12
 ```
+
+## StreamingBench 离线四选一评测
+
+使用本地 `annotations/Real_Time_Visual_Understanding.csv`。按官方 CSV 的 `question_id` 解析视频目录，按 `time_stamp`（HH:MM:SS 或 MM:SS）截断解码。在提问前每秒采样一帧，各策略共享同一组图像特征、前缀、问题和四个选项。短于窗口的题也计入准确率。GPU 上使用 32-token 分块三角求解构造残差摘要，再依时间顺序合并；测试将 66-token 块与逐 token 原生 GDN 对照。
+
+```bash
+conda activate qwen35-tf-fla
+python -m unittest repro.test_affine repro.test_benchmark
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_streamingbench.sh --window 3 --limit 5 --output qa-first5.jsonl
+```
+
+省略 `--limit` 会运行完整的实时视觉理解 CSV（公开版本 2,500 题）。`--offset` 可指定首行偏移；每次使用新的输出文件名。脚本默认沿用上文的本地数据集和模型路径，也支持 `DATASET_DIR`、`MODEL_DIR` 和 `--annotations`。长视频从头处理至提问时间，单卡首轮建议先跑 5 题。运行中每道题完成后写入一行 JSON，最后写入汇总。
+
+评分使用关闭思考的回答前缀，在 A/B/C/D 四个候选 token 中选最高 logit。报告配对预测、准确率、问题处全词表 KL、各 GDN 层相对重算的状态误差（问题前向结束时的 Frobenius 范数比，零范数层不计），以及淘汰帧数。查询计时覆盖从已有视觉 embedding 到首 token logits 返回 CPU。重算组计入保留窗口和问题的前向；其余组计入缓存上的问题前向。第一题全模式预热一次后再计分。P50/P95 是所选离线题目的时间统计。视频读取、视觉编码、状态诊断和在线排队均在该计时范围之外。脚本使用 HF 全量重算参考与受限选项评分；论文在线部分另外包含按墙钟到达、忙时丢弃问题和 vLLM 基线。
+
+标注来源：[StreamingBench 实时视觉理解 CSV](https://huggingface.co/datasets/mjuicem/StreamingBench/blob/main/StreamingBench/Real_Time_Visual_Understanding.csv)。

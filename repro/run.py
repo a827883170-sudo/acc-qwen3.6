@@ -31,17 +31,18 @@ def tiny():
         return q.Qwen3_5ForCausalLM(cfg).eval()
 
 
-def video_blocks(model, args):
+def video_blocks(model, args, *, tokenizer=None, processor=None, cutoff=None, answer_prefix=""):
     from transformers import Qwen2VLImageProcessorPil, AutoTokenizer
     from PIL import Image
-    tokenizer = AutoTokenizer.from_pretrained(args.model, local_files_only=True)
-    processor = Qwen2VLImageProcessorPil.from_pretrained(args.model, local_files_only=True)
+    tokenizer = tokenizer or AutoTokenizer.from_pretrained(args.model, local_files_only=True)
+    processor = processor or Qwen2VLImageProcessorPil.from_pretrained(args.model, local_files_only=True)
     device = model.device
     prefix = tokenizer.encode("<|im_start|>user\n", return_tensors="pt").to(device)
     embed = model.get_input_embeddings()
     offset = prefix.size(1)
     blocks = []
-    cmd = ["ffmpeg", "-v", "error", "-i", args.video, "-vf", "fps=1,scale=224:224",
+    duration = [] if cutoff is None else ["-t", str(cutoff)]
+    cmd = ["ffmpeg", "-v", "error", *duration, "-i", args.video, "-vf", "fps=1,scale=224:224",
            "-frames:v", str(args.blocks), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
     frames = subprocess.run(cmd, check=True, stdout=subprocess.PIPE).stdout
     stride = 224 * 224 * 3
@@ -61,9 +62,11 @@ def video_blocks(model, args):
         pos += offset
         offset = int(pos.max()) + 1
         blocks.append((emb, pos))
-    if len(blocks) <= args.window:
+    if not blocks:
+        raise ValueError(f"No frames available before query: {args.video}")
+    if cutoff is None and len(blocks) <= args.window:
         raise ValueError("Video too short for an eviction at 1 fps")
-    question = tokenizer.encode(args.question + "<|im_end|>\n<|im_start|>assistant\n",
+    question = tokenizer.encode(args.question + "<|im_end|>\n<|im_start|>assistant\n" + answer_prefix,
                                      add_special_tokens=False, return_tensors="pt").to(device)
     probe = (embed(question), positions(question, offset))
     return (embed(prefix), positions(prefix, 0)), blocks, probe
@@ -73,7 +76,7 @@ def positions(ids, offset):
     return torch.arange(offset, offset + ids.size(1), device=ids.device).view(1,1,-1).expand(3,1,-1)
 
 
-def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None):
+def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *, question_only=False, state_sink=None):
     cache = None
     capture = {}
     dtype = torch.bfloat16 if prefix[0].is_cuda else torch.float32
@@ -101,6 +104,24 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None):
             pos = pos - delta
         return lm(inputs_embeds=torch.cat(x, 1), position_ids=pos,
                   past_key_values=current, use_cache=True)
+
+    def finish(results, answer, started):
+        elapsed = time.perf_counter() - started
+        if state_sink is not None:
+            for idx, layer in enumerate(answer.past_key_values.layers):
+                if hasattr(layer, "recurrent_states"):
+                    state_sink[idx] = layer.recurrent_states[0].detach().float().cpu().clone()
+        return results, elapsed
+
+    # For question-time recomputation, include the entire retained window
+    # inside the timed request. Visual embeddings are shared by all modes.
+    if question_only and mode == "recompute":
+        if probe[0].is_cuda:
+            torch.cuda.synchronize()
+        start = time.perf_counter()
+        out = forward([prefix, *blocks[-window:], probe], None)
+        logits = head(out.last_hidden_state[:, -1]).float().cpu()
+        return finish(logits, out, start)
 
     results = []
     try:
@@ -152,7 +173,8 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None):
                     else:
                         store[i % window] = capture.pop(idx)
             cache = out.past_key_values
-            results.append(head(out.last_hidden_state[:, -1]).float().cpu())
+            if not question_only:
+                results.append(head(out.last_hidden_state[:, -1]).float().cpu())
             del out
         for mod, name, fn in originals:
             setattr(mod, name, fn)
@@ -162,7 +184,7 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None):
         query_start = time.perf_counter()
         answer = forward([probe], cache)
         results.append(head(answer.last_hidden_state[:, -1]).float().cpu())
-        return torch.cat(results), time.perf_counter() - query_start
+        return finish(torch.cat(results), answer, query_start)
     finally:
         for mod, name, fn in originals:
             setattr(mod, name, fn)
