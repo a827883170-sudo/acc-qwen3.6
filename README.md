@@ -68,3 +68,29 @@ linear_conv_kernel_dim 4
 max_position_embeddings 262144
 vision: depth 24, patch 16, spatial_merge 2, temporal_patch 2, out_hidden 2560
 ```
+
+## 3090 单卡滑窗实验
+
+在已有的 `qwen35-tf-fla` 环境运行。脚本读取本机权重和视频，只在本机计算。默认每个窗口 3 个 block，处理 8 个 block。每组单独运行并输出 JSON 行。
+
+```bash
+conda activate qwen35-tf-fla
+bash scripts/run_repro.sh --tiny
+CUDA_VISIBLE_DEVICES=0 bash scripts/run_repro.sh | tee tokens.jsonl
+CUDA_VISIBLE_DEVICES=0 bash scripts/run_repro.sh \
+    --video /home/huangboran/jiasu/StreamingBench/Real_Time_Visual_Understanding/sample_1/video.mp4 \
+    --question "What is happening in this video?" --blocks 8 --window 3 | tee video.jsonl
+```
+
+用实际存在的 MP4 替换示例路径。可用 `MODEL_DIR` 指定本地 checkpoint，用 `PYTHON_BIN` 指定解释器。无视频时使用合成 token。视频模式以每秒一帧、224×224 的图像块进行受控实验，固定绝对多模态位置并在最后追加同一个问题。四组复用相同视觉 embedding。显存峰值涵盖模型和保留的输入 embedding，计时从语言模型推理开始，包含记录摘要的开销，不含解码视频或视觉编码。
+
+| 模式 | 窗口淘汰时的操作 |
+|---|---|
+| recompute | 从固定前缀和保留的块重新执行模型 |
+| carry | 保留前缀 KV，移除过期块 KV，沿用递归状态 |
+| scan | 在同样 KV 策略下从前缀状态和保留块的顺序仿射组合重建递归状态 |
+| tree | 用环形槽位和线段树有序查询实现相同重建 |
+
+`block_kl` 是每个块末尾下一个 token 分布相对重算基线的 KL（方向为重算到实验组）；`question_first_token_kl` 在同一问题末尾测量。保留块的卷积状态和 attention KV 沿用历史上下文。树实现使用 FP32 稠密矩阵，记录实际 GDN 核输入，以 PyTorch 逐 token 构造摘要，适合先验证正确性。增大窗口前先看 `peak_allocated_bytes`。4B 配置每个完整树节点的 FP32 摘要跨所有层约 96 MiB。
+
+运行 `python -m unittest repro.test_affine` 对照 GDN 原生递推验证非零前缀和跨尾淘汰。CPU 小模型适合检查无淘汰时四组 logits 一致、淘汰后顺序与树的一致性。真实权重输出用于服务器端验证。当前实验覆盖状态重建和线段树消融；逐帧图像输入、绝对位置和 FP32 摘要均为本实现的实验设置。论文原文的 KV filling、官方视频预处理、答案准确率和性能表尚待复现。
