@@ -1,1 +1,1 @@
-
+{"kind": "config", "model": "/home/huangboran/HERMES/models/Qwen3.5-4B", "video": "/home/huangboran/jiasu/StreamingBench/Real_Time_Visual_Understanding/sample_1/video.mp4", "window": 3, "lengths": [66, 66, 66, 66, 66, 66, 66, 66], "rebase_limit": 13, "torch": "2.6.0+cu124"}
