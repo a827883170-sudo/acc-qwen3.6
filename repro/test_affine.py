@@ -2,7 +2,7 @@ import unittest
 
 import torch
 
-from .run import q
+from .run import q, tiny
 from .affine import Tree, apply, summarize
 
 
@@ -53,3 +53,18 @@ class AffineTests(unittest.TestCase):
             self.assertEqual(sorted(kept), [i for i,b in enumerate(original) if b == -1 or b > expired])
             self.assertEqual([original[i] for i in kept], owners)
             self.assertEqual(layer.values.flatten().tolist(), [i+10 for i in kept])
+
+    def test_tiny_with_cuda_extensions_present(self):
+        from unittest.mock import patch
+
+        def cuda_only(*args, **kwargs):
+            self.fail("CPU diagnostic selected a CUDA extension")
+
+        with patch.multiple(q, causal_conv1d_fn=cuda_only, causal_conv1d_update=cuda_only,
+                            chunk_gated_delta_rule=cuda_only, fused_recurrent_gated_delta_rule=cuda_only,
+                            FusedRMSNormGated=cuda_only), torch.inference_mode():
+            model = tiny()
+            first = model(torch.tensor([[1, 2, 3]]), use_cache=True)
+            next_token = model(torch.tensor([[4]]), past_key_values=first.past_key_values)
+            self.assertTrue(torch.isfinite(next_token.logits).all())
+            self.assertIs(q.causal_conv1d_fn, cuda_only)

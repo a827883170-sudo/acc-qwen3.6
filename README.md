@@ -104,3 +104,31 @@ CUDA_VISIBLE_DEVICES=0 bash scripts/run_repro.sh \
 python -m unittest repro.test_affine
 bash scripts/run_repro.sh --tiny --blocks 8 --window 3 --rebase-limit 12
 ```
+
+## StreamingBench 离线四选一评测
+
+使用本地 `annotations/Real_Time_Visual_Understanding.csv`。按官方 CSV 的 `question_id` 解析视频目录，按 `time_stamp`（HH:MM:SS 或 MM:SS）截断解码。在提问前每秒采样一帧，各策略共享同一组图像特征、前缀、问题和四个选项。短于窗口的题也计入准确率。GPU 上使用 32-token 分块三角求解构造残差摘要，再依时间顺序合并；测试将 66-token 块与逐 token 原生 GDN 对照。
+
+```bash
+conda activate qwen35-tf-fla
+python -m unittest repro.test_affine repro.test_benchmark
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_streamingbench.sh --window 3 --limit 5 --output qa-first5.jsonl
+```
+
+省略 `--limit` 会运行完整的实时视觉理解 CSV（公开版本 2,500 题）。`--offset` 可指定首行偏移；每次使用新的输出文件名。脚本默认沿用上文的本地数据集和模型路径，也支持 `DATASET_DIR`、`MODEL_DIR` 和 `--annotations`。长视频从头处理至提问时间，单卡首轮建议先跑 5 题。运行中每道题完成后写入一行 JSON，最后写入汇总。
+
+评分使用关闭思考的回答前缀，在 A/B/C/D 四个候选 token 中选最高 logit。报告配对预测、准确率、问题处全词表 KL、各 GDN 层相对重算的状态误差（问题前向结束时的 Frobenius 范数比，零范数层不计），以及淘汰帧数。查询计时覆盖从已有视觉 embedding 到首 token logits 返回 CPU。重算组计入保留窗口和问题的前向；其余组计入缓存上的问题前向。第一题全模式预热一次后再计分。P50/P95 是所选离线题目的时间统计。视频读取、视觉编码、状态诊断和在线排队均在该计时范围之外。脚本使用 HF 全量重算参考与受限选项评分；论文在线部分另外包含按墙钟到达、忙时丢弃问题和 vLLM 基线。
+
+标注来源：[StreamingBench 实时视觉理解 CSV](https://huggingface.co/datasets/mjuicem/StreamingBench/blob/main/StreamingBench/Real_Time_Visual_Understanding.csv)。
+
+### 3090 层级诊断
+
+```bash
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_diagnostics.sh --output diag-sample1.jsonl
+```
+
+脚本默认使用上述 4B 权重、sample_1 视频、8 个块和窗口 3；可用 `--video` 与 `--model` 覆盖路径。使用新文件名以保留之前的结果。CPU 验证用 `bash scripts/run_diagnostics.sh --tiny --output diag-tiny.jsonl`。
+
+* `gdn` 行在同一非零前缀状态和同一组输入上比较实际选用的核、FP32 原生逐 token 递推、FP32 摘要和 BF16 摘要，记录核名、块长、层号、相对 Frobenius 误差和最大绝对误差。FP32 递推在 FP32 中归一化 key；生产摘要沿用输入精度归一化。多块累计项从前缀开始重放 BF16 摘要；最后追加单 token 检查 recurrent kernel。
+* `tree_vs_scan` 行比较两种重建产生的全部块末尾及问题 logits。KV 检查分成只填充、填充并强制平移两轮。每次淘汰先用唯一 token ID 对照上一步同一模式的 KV，要求存活 token 的 K/V 搬移逐元素完全一致。然后在相同逻辑顺序及位置坐标中比较两种模式与 tree 的每层 K/V，记录首次非零差异。跨模式差异可含舍入与前层误差传播。
+* `complete` 表示诊断执行完毕，含每项 GDN 最大相对误差及其层和块号（均从零开始）。误差大小需结合精度解读。脚本为对照而在 CPU 保存参考 KV；运行时间不作为性能测量。
