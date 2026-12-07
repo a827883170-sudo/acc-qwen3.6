@@ -76,7 +76,7 @@ def positions(ids, offset):
     return torch.arange(offset, offset + ids.size(1), device=ids.device).view(1,1,-1).expand(3,1,-1)
 
 
-def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *, question_only=False, state_sink=None):
+def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *, question_only=False, state_sink=None, observer=None):
     cache = None
     capture = {}
     dtype = torch.bfloat16 if prefix[0].is_cuda else torch.float32
@@ -154,6 +154,8 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *
                                 for name in ("keys", "values"):
                                     t = getattr(layer, name)
                                     setattr(layer, name, torch.cat((t[..., :start, :], t[..., end:, :]), -2))
+                    if observer is not None:
+                        observer("evict", i, cache, offset)
                     for idx, store in stores.items():
                         slot = i % window
                         if mode.startswith("tree"):
@@ -173,6 +175,8 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *
                     else:
                         store[i % window] = capture.pop(idx)
             cache = out.past_key_values
+            if observer is not None:
+                observer("append", i, cache, offset)
             if not question_only:
                 results.append(head(out.last_hidden_state[:, -1]).float().cpu())
             del out
