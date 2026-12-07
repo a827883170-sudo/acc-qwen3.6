@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import time
+from unittest.mock import patch
 
 import torch
 import transformers.models
@@ -22,7 +23,12 @@ def tiny():
         num_hidden_layers=2, num_attention_heads=2, num_key_value_heads=1, head_dim=16,
         linear_num_key_heads=2, linear_num_value_heads=2, linear_key_head_dim=8,
         linear_value_head_dim=8, layer_types=["linear_attention", "full_attention"])
-    return q.Qwen3_5ForCausalLM(cfg).eval()
+    # GDN chooses its kernels at construction based on installed packages.
+    # The tiny correctness check always runs on CPU, including on CUDA hosts.
+    with patch.multiple(q, causal_conv1d_fn=None, causal_conv1d_update=None,
+                        chunk_gated_delta_rule=None, fused_recurrent_gated_delta_rule=None,
+                        FusedRMSNormGated=None):
+        return q.Qwen3_5ForCausalLM(cfg).eval()
 
 
 def video_blocks(model, args):
