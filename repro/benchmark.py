@@ -5,6 +5,7 @@ import csv
 import json
 import math
 import re
+import random
 import statistics
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +37,16 @@ def read_questions(csv_path, dataset):
             video = dataset / "Real_Time_Visual_Understanding" / f"sample_{match[1]}" / "video.mp4"
             prompt = row["question"] + "\n" + "\n".join(options) + "\nAnswer with one letter (A, B, C or D)."
             yield qid, video, seconds, prompt, row["answer"].strip()
+
+
+def sample_videos(questions, count, seed):
+    by_video = {}
+    for question in questions:
+        by_video.setdefault(question[1], []).append(question)
+    if not 1 <= count <= len(by_video):
+        raise ValueError(f"Requested {count} videos; available: {len(by_video)}")
+    rng = random.Random(seed)
+    return [rng.choice(by_video[path]) for path in rng.sample(sorted(by_video), count)]
 
 
 def letter_ids(tokenizer):
@@ -117,13 +128,21 @@ def main():
     parser.add_argument("--annotations", type=Path)
     parser.add_argument("--window", type=int, default=3)
     parser.add_argument("--limit", type=int, help="number of scored questions (default: full split)")
+    parser.add_argument("--sample-videos", type=int, help="sample distinct videos and one question per video")
+    parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.window < 1 or args.offset < 0 or (args.limit is not None and args.limit < 1):
         parser.error("Invalid window, offset or limit")
     source = args.annotations or args.dataset / "annotations" / "Real_Time_Visual_Understanding.csv"
-    questions = list(read_questions(source, args.dataset))[args.offset:][:args.limit]
+    questions = list(read_questions(source, args.dataset))
+    if args.sample_videos is None:
+        questions = questions[args.offset:][:args.limit]
+    else:
+        if args.offset or args.limit is not None:
+            parser.error("--sample-videos selects from the full CSV; omit --limit and --offset")
+        questions = sample_videos(questions, args.sample_videos, args.seed)
     if not questions:
         parser.error("No questions selected")
     if args.output.exists():
@@ -152,7 +171,9 @@ def main():
             records.append(record)
             del prefix, blocks, probe
         report = dict(summary=summarize(records), expiry_bins=paired_expiry_results(records),
-                      model=args.model, annotations=str(source), offset=args.offset, window=args.window)
+                      model=args.model, annotations=str(source), offset=args.offset, window=args.window,
+                      distinct_videos=len({r["video"] for r in records}), sample_videos=args.sample_videos,
+                      sampling_seed=args.seed if args.sample_videos else None)
         print(json.dumps(report), file=output)
     print(json.dumps(report, indent=2))
 

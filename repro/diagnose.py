@@ -150,6 +150,7 @@ def main():
     parser.add_argument("--blocks", type=int, default=8)
     parser.add_argument("--question", default="What is happening in this video?")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--attention-order", action="store_true", help="Run isolated same-Q/K/V attention replay")
     args = parser.parse_args()
     if not 1 <= args.window < args.blocks or bool(args.model) != bool(args.video):
         parser.error("require window < blocks and both --model and --video for the GPU check")
@@ -190,6 +191,28 @@ def main():
                 first_kv_difference.setdefault(str(row["forced_rebase"]), row)
         emit(dict(kind="config", model=args.model or "tiny", video=args.video, window=args.window,
                   lengths=[x.size(1) for x,p in blocks], rebase_limit=limit, torch=torch.__version__))
+        if args.attention_order:
+            from .order_check import check_attention_order
+            worst_order = {}
+            first = None
+            count = 0
+            def record_order(row):
+                nonlocal first, count
+                emit(row)
+                count += 1
+                for name in ("native_repeat", "native_permutation", "fp32_permutation",
+                             "logical_vs_fp32", "physical_vs_fp32"):
+                    metric = row[name]["relative_frobenius"]
+                    if metric is not None and (name not in worst_order or metric > worst_order[name]["relative"]):
+                        worst_order[name] = dict(relative=metric, block=row["block"], layer=row["layer"])
+                if first is None and row["native_permutation"]["max_abs"] > 0:
+                    first = row
+            check_attention_order(lm, model.lm_head, prefix, blocks, probe, args.window, record_order)
+            summary = dict(kind="complete", comparisons=count, first_native_difference=first,
+                           worst_relative_errors=worst_order)
+            emit(summary)
+            print(json.dumps(summary, indent=2))
+            return
         gdn_check(lm, prefix, blocks, emit)
         kv_check(lm, model.lm_head, prefix, blocks, probe, args.window, limit, emit)
         summary = dict(kind="complete", worst_relative_errors=worst, first_nonidentical_kv=first_kv_difference)

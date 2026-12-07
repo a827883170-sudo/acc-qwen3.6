@@ -132,3 +132,17 @@ CUDA_VISIBLE_DEVICES=6 bash scripts/run_diagnostics.sh --output diag-sample1.jso
 * `gdn` 行在同一非零前缀状态和同一组输入上比较实际选用的核、FP32 原生逐 token 递推、FP32 摘要和 BF16 摘要，记录核名、块长、层号、相对 Frobenius 误差和最大绝对误差。FP32 递推在 FP32 中归一化 key；生产摘要沿用输入精度归一化。多块累计项从前缀开始重放 BF16 摘要；最后追加单 token 检查 recurrent kernel。
 * `tree_vs_scan` 行比较两种重建产生的全部块末尾及问题 logits。KV 检查分成只填充、填充并强制平移两轮。每次淘汰先用唯一 token ID 对照上一步同一模式的 KV，要求存活 token 的 K/V 搬移逐元素完全一致。然后在相同逻辑顺序及位置坐标中比较两种模式与 tree 的每层 K/V，记录首次非零差异。跨模式差异可含舍入与前层误差传播。
 * `complete` 表示诊断执行完毕，含每项 GDN 最大相对误差及其层和块号（均从零开始）。误差大小需结合精度解读。脚本为对照而在 CPU 保存参考 KV；运行时间不作为性能测量。
+
+### 固定 Q/K/V 的 attention 排列对照
+
+```bash
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_diagnostics.sh --attention-order --output attention-sample1.jsonl
+```
+
+以 tree 的实际前向作为输入，在每次淘汰后追加新块时捕获每个全注意力层的旋转后 Q、完整 K/V 和实际掩码。保持前缀和当前块顺序，模拟从视频开始累计的尾填槽位顺序，验证置换前后可见性完全一致。记录实际 eager/SDPA 接口在原顺序重复执行的误差、仅置换 KV 的误差，以及 CPU FP32 显式 softmax 的相同对照。每层都把原始结果送回下一层。数值为门控和输出投影之前的 attention 输出；全程关闭坐标平移。默认 8 个块、窗口 3，在 4B 的 8 个全注意力层上产生 40 条对照。末行汇总首次非零差异和最大相对误差。使用新的输出文件名。
+
+跨视频配对评测可从全部视频无放回抽样，每个视频随机取一道题；相同标注和种子可重现选择。每题在全部模式上执行并保留 question_id。
+
+```bash
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_streamingbench.sh --window 3 --sample-videos 20 --seed 7 --output qa-20videos-s7.jsonl
+```
