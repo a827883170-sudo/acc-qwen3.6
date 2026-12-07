@@ -82,15 +82,25 @@ CUDA_VISIBLE_DEVICES=0 bash scripts/run_repro.sh \
     --question "What is happening in this video?" --blocks 8 --window 3 | tee video.jsonl
 ```
 
-用实际存在的 MP4 替换示例路径。可用 `MODEL_DIR` 指定本地 checkpoint，用 `PYTHON_BIN` 指定解释器。无视频时使用合成 token。视频模式以每秒一帧、224×224 的图像块进行受控实验，固定绝对多模态位置并在最后追加同一个问题。四组复用相同视觉 embedding。显存峰值涵盖模型和保留的输入 embedding，计时从语言模型推理开始，包含记录摘要的开销，不含解码视频或视觉编码。
+用实际存在的 MP4 替换示例路径。可用 `MODEL_DIR` 指定本地 checkpoint，用 `PYTHON_BIN` 指定解释器。无视频时使用合成 token。视频模式以每秒一帧、224×224 的图像块进行受控实验，固定绝对多模态位置并在最后追加同一个问题。五组复用相同视觉 embedding。显存峰值涵盖模型和保留的输入 embedding，计时从语言模型推理开始，包含记录摘要的开销，不含解码视频或视觉编码。
 
 | 模式 | 窗口淘汰时的操作 |
 |---|---|
 | recompute | 从固定前缀和保留的块重新执行模型 |
 | carry | 保留前缀 KV，移除过期块 KV，沿用递归状态 |
 | scan | 在同样 KV 策略下从前缀状态和保留块的顺序仿射组合重建递归状态 |
-| tree | 用环形槽位和线段树有序查询实现相同重建 |
+| tree | 对保留区间按时间顺序应用线段树节点 |
+| tree_fill | 同 tree，并用尾部存活 KV 填补过期槽，必要时平移三轴坐标、旋转全部缓存 key |
 
-`block_kl` 是每个块末尾下一个 token 分布相对重算基线的 KL（方向为重算到实验组）；`question_first_token_kl` 在同一问题末尾测量。保留块的卷积状态和 attention KV 沿用历史上下文。树实现使用 FP32 稠密矩阵，记录实际 GDN 核输入，以 PyTorch 逐 token 构造摘要，适合先验证正确性。增大窗口前先看 `peak_allocated_bytes`。4B 配置每个完整树节点的 FP32 摘要跨所有层约 96 MiB。
+`block_kl` 是每个块末尾下一个 token 分布相对重算基线的 KL（方向为重算到实验组）；`question_first_token_kl` 在同一问题末尾测量。保留块的卷积状态和 attention KV 沿用历史上下文。GPU 采用 BF16 存储残差摘要 (D=A−I, B)，以 FP32 执行矩阵运算。4B 每个完整节点的摘要约 48 MiB。CPU 小模型保留 FP32 以检查代数正确性。输出包含问题前向至首 token logits 传回 CPU 的时间（question_forward_seconds），单次观测不代表在线 P95。
 
-运行 `python -m unittest repro.test_affine` 对照 GDN 原生递推验证非零前缀和跨尾淘汰。CPU 小模型适合检查无淘汰时四组 logits 一致、淘汰后顺序与树的一致性。真实权重输出用于服务器端验证。当前实验覆盖状态重建和线段树消融；逐帧图像输入、绝对位置和 FP32 摘要均为本实现的实验设置。论文原文的 KV filling、官方视频预处理、答案准确率和性能表尚待复现。
+### 与论文实现的对应
+
+第 3.2–3.3 节使用行状态 S；本仓库 GDN 状态布局为其转置，因此对前缀锚点执行 S + D @ S + B。扫描按块逐个作用；树只在插入时合并节点，淘汰时按顺序应用覆盖保留块的节点。第 3.4 节的尾部填充在重复淘汰中跟踪物理槽所属块，保持固定前缀。tree_fill 默认在新块或问题即将超过模型位置上限时平移，命令行可降低阈值来触发测试。
+
+核心算法采用 PyTorch 和 Hugging Face DynamicCache，无 256-token 分页分配器或论文的融合 Triton 内核。缩短 KV 视图后，底层存储由 PyTorch 在后续重新分配时释放。视频采样和问题使用上述单样本设置。重算基线使用仓库 HF 模型，论文 Figure 7 使用 vLLM-Omni；该图的准确率面板使用 PhoStream backward questions。论文 Table 4 是 A100 40 GB 上的峰值显存消融。4B/3090 是迁移实验，以上计时和显存适用于本脚本。原文见 [Spool，arXiv v1](https://arxiv.org/pdf/2611.23228)。
+
+```bash
+python -m unittest repro.test_affine
+bash scripts/run_repro.sh --tiny --blocks 8 --window 3 --rebase-limit 12
+```

@@ -1,8 +1,8 @@
-"""Batch/head-wise S' = A @ S + B in the checkout's [K,V] state layout."""
+"""Batch/head-wise S' = S + D @ S + B in the checkout's [K,V] state layout."""
 import torch
 
 
-def summarize(key, value, g, beta):
+def summarize(key, value, g, beta, dtype=torch.float32):
     # The Qwen kernel normalizes in the input dtype before promoting to FP32.
     key = key * torch.rsqrt((key * key).sum(-1, keepdim=True) + 1e-6)
     kdim = key.size(-1)
@@ -16,7 +16,7 @@ def summarize(key, value, g, beta):
         a = decay * (a - write @ (k.mT @ a))
         b = decay * b
         b = b + write @ (v.unsqueeze(-2) - k.mT @ b)
-    return a, b
+    return (a - torch.eye(kdim, device=a.device)).to(dtype), b.to(dtype)
 
 
 def compose(left, right):
@@ -24,9 +24,15 @@ def compose(left, right):
         return right
     if right is None:
         return left
-    a, b = left
-    c, d = right
-    return c @ a, c @ b + d
+    dtype = left[0].dtype
+    d, b = (x.float() for x in left)
+    e, c = (x.float() for x in right)
+    return (d + e + e @ d).to(dtype), (b + e @ b + c).to(dtype)
+
+
+def apply(state, summary):
+    d, b = summary
+    return state + d.float() @ state + b.float()
 
 
 class Tree:
@@ -41,17 +47,17 @@ class Tree:
             i //= 2
             self.nodes[i] = compose(*self.nodes[2*i:2*i+2])
 
-    def query(self, start, stop):
-        left = right = None
+    def covering(self, start, stop):
+        left, right = [], []
         start += self.size
         stop += self.size
         while start < stop:
             if start % 2:
-                left = compose(left, self.nodes[start])
+                left.append(self.nodes[start])
                 start += 1
             if stop % 2:
                 stop -= 1
-                right = compose(self.nodes[stop], right)
+                right.append(self.nodes[stop])
             start //= 2
             stop //= 2
-        return compose(left, right)
+        return left + right[::-1]

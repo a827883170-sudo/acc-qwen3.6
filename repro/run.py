@@ -8,7 +8,8 @@ import time
 import torch
 import transformers.models
 
-from .affine import Tree, compose, summarize
+from .affine import Tree, apply, summarize
+from .attention import fill_tail, rotate_keys
 
 ROOT = Path(__file__).resolve().parents[1]
 transformers.models.__path__.insert(0, str(ROOT))
@@ -66,33 +67,46 @@ def positions(ids, offset):
     return torch.arange(offset, offset + ids.size(1), device=ids.device).view(1,1,-1).expand(3,1,-1)
 
 
-def run_mode(lm, head, prefix, blocks, probe, window, mode):
+def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None):
     cache = None
     capture = {}
+    dtype = torch.bfloat16 if prefix[0].is_cuda else torch.float32
+    owners = [-1] * prefix[0].size(1)
+    offset = 0
     originals = []
     stores = {}
     def wrap(fn, idx):
         def record(query, key, value, **kw):
-            capture[idx] = summarize(key, value, kw["g"], kw["beta"])
+            capture[idx] = summarize(key, value, kw["g"], kw["beta"], dtype)
             return fn(query, key, value, **kw)
         return record
 
     def forward(parts, current):
+        nonlocal offset
         x, p = zip(*parts)
-        return lm(inputs_embeds=torch.cat(x, 1), position_ids=torch.cat(p, -1),
+        pos = torch.cat(p, -1) - offset
+        if mode == "tree_fill" and rebase_limit and int(pos.max()) >= rebase_limit:
+            delta = int(pos.min())
+            if delta <= 0 or int(pos.max()) - delta >= rebase_limit:
+                raise ValueError("RoPE limit must exceed a single input block")
+            if current is not None:
+                rotate_keys(current, lm.rotary_emb, delta)
+            offset += delta
+            pos = pos - delta
+        return lm(inputs_embeds=torch.cat(x, 1), position_ids=pos,
                   past_key_values=current, use_cache=True)
 
     results = []
     try:
         cache = forward([prefix], None).past_key_values
         anchors = {}
-        if mode in ("scan", "tree"):
+        if mode in ("scan", "tree", "tree_fill"):
             for idx, layer in enumerate(lm.layers):
                 if not hasattr(layer, "linear_attn"):
                     continue
                 mod = layer.linear_attn
-                anchors[idx] = cache.layers[idx].recurrent_states[0].clone()
-                stores[idx] = Tree(window) if mode == "tree" else {}
+                anchors[idx] = cache.layers[idx].recurrent_states[0].float().clone()
+                stores[idx] = Tree(window) if mode.startswith("tree") else {}
                 for name in ("chunk_gated_delta_rule", "recurrent_gated_delta_rule"):
                     fn = getattr(mod, name)
                     originals.append((mod, name, fn))
@@ -105,33 +119,44 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode):
                 if i >= window:
                     start = prefix[0].size(1)
                     end = start + blocks[i-window][0].size(1)
-                    for layer in cache.layers:
-                        if hasattr(layer, "keys"):
-                            for name in ("keys", "values"):
-                                t = getattr(layer, name)
-                                setattr(layer, name, torch.cat((t[..., :start, :], t[..., end:, :]), -2))
+                    if mode == "tree_fill":
+                        fill_tail(cache, owners, i-window)
+                    else:
+                        for layer in cache.layers:
+                            if hasattr(layer, "keys"):
+                                for name in ("keys", "values"):
+                                    t = getattr(layer, name)
+                                    setattr(layer, name, torch.cat((t[..., :start, :], t[..., end:, :]), -2))
                     for idx, store in stores.items():
                         slot = i % window
-                        if mode == "tree":
-                            pair = compose(store.query(slot+1, window), store.query(0, slot))
+                        if mode.startswith("tree"):
+                            nodes = store.covering(slot+1, window) + store.covering(0, slot)
                         else:
-                            pair = None
-                            for j in range(i-window+1, i):
-                                pair = compose(pair, store[j % window])
-                        state = anchors[idx] if pair is None else pair[0] @ anchors[idx].float() + pair[1]
+                            nodes = (store[j % window] for j in range(i-window+1, i))
+                        state = anchors[idx]
+                        for node in nodes:
+                            state = apply(state, node)
                         cache.layers[idx].recurrent_states[0].copy_(state)
                 out = forward([block], cache)
+                if mode == "tree_fill":
+                    owners.extend([i] * block[0].size(1))
                 for idx, store in stores.items():
-                    if mode == "tree":
+                    if mode.startswith("tree"):
                         store.put(i % window, capture.pop(idx))
                     else:
                         store[i % window] = capture.pop(idx)
             cache = out.past_key_values
             results.append(head(out.last_hidden_state[:, -1]).float().cpu())
             del out
+        for mod, name, fn in originals:
+            setattr(mod, name, fn)
+        originals.clear()
+        if probe[0].is_cuda:
+            torch.cuda.synchronize()
+        query_start = time.perf_counter()
         answer = forward([probe], cache)
         results.append(head(answer.last_hidden_state[:, -1]).float().cpu())
-        return torch.cat(results)
+        return torch.cat(results), time.perf_counter() - query_start
     finally:
         for mod, name, fn in originals:
             setattr(mod, name, fn)
@@ -145,6 +170,7 @@ def main():
     parser.add_argument("--question", default="What is happening in this video?")
     parser.add_argument("--blocks", type=int, default=8)
     parser.add_argument("--window", type=int, default=3)
+    parser.add_argument("--rebase-limit", type=int, help="tree_fill coordinate threshold (default: model limit)")
     args = parser.parse_args()
     if not 1 <= args.window < args.blocks:
         parser.error("require 1 <= window < blocks")
@@ -170,24 +196,26 @@ def main():
     print(json.dumps(dict(model=args.model or "tiny", video=args.video, window=args.window,
                           tokens=[x.size(1) for x,p in blocks])), flush=True)
     outputs = {}
-    for mode in ("recompute", "carry", "scan", "tree"):
+    for mode in ("recompute", "carry", "scan", "tree", "tree_fill"):
         if args.model:
             torch.cuda.synchronize()
             torch.cuda.reset_peak_memory_stats()
         start = time.perf_counter()
-        logits = run_mode(lm, model.lm_head, prefix, blocks, probe, args.window, mode)
+        logits, query_seconds = run_mode(lm, model.lm_head, prefix, blocks, probe, args.window, mode, args.rebase_limit or lm.config.max_position_embeddings)
         outputs[mode] = logits
         ref = outputs["recompute"].double().log_softmax(-1)
         kl = (ref.exp() * (ref-logits.double().log_softmax(-1))).double().sum(-1)
         assert torch.isfinite(logits).all()
-        print(json.dumps(dict(mode=mode, seconds=time.perf_counter()-start,
+        print(json.dumps(dict(mode=mode, question_forward_seconds=query_seconds, seconds=time.perf_counter()-start,
             peak_allocated_bytes=torch.cuda.max_memory_allocated() if args.model else None,
             block_kl=kl[:-1].tolist(), question_first_token_kl=kl[-1].item(),
+            max_abs_vs_tree=float((logits - outputs["tree"]).abs().max()) if mode == "tree_fill" else None,
             question_top_token=logits[-1].argmax().item())), flush=True)
     if not args.model:
         for logits in outputs.values():
             torch.testing.assert_close(logits[:args.window], outputs["recompute"][:args.window],
                                        atol=1e-5, rtol=1e-4)
+        torch.testing.assert_close(outputs["tree_fill"], outputs["tree"], atol=1e-5, rtol=1e-4)
         torch.testing.assert_close(outputs["scan"], outputs["tree"], atol=1e-5, rtol=1e-4)
 
 
