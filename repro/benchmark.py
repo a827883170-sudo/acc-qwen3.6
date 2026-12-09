@@ -2,6 +2,7 @@
 import argparse
 import ast
 import csv
+import hashlib
 import json
 import math
 import re
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 
 import torch
 
+from .quality import paired_report
 from .run import q, run_mode, video_blocks
 
 MODES = ("recompute", "carry", "scan", "tree", "tree_fill")
@@ -77,7 +79,10 @@ def evaluate(model, prefix, blocks, probe, window, candidates):
             norm = torch.linalg.vector_norm(target).item()
             if norm:
                 errors[str(idx)] = float(torch.linalg.vector_norm(state - target)) / norm
-        rows[mode] = dict(relative_state_error_by_layer=errors,
+        choices = logits[-1, candidates].double()
+        top = choices.topk(2).values
+        rows[mode] = dict(option_logits=dict(zip(LETTERS, choices.tolist())),
+                          top_two_logit_margin=float(top[0] - top[1]), relative_state_error_by_layer=errors,
                           mean_relative_state_error=statistics.mean(errors.values()) if errors else None,
                           prediction=LETTERS[int(logp[candidates].argmax())],
                           kl=float((reference.exp() * (reference-logp)).sum()),
@@ -129,6 +134,8 @@ def main():
     parser.add_argument("--window", type=int, default=3)
     parser.add_argument("--limit", type=int, help="number of scored questions (default: full split)")
     parser.add_argument("--sample-videos", type=int, help="sample distinct videos and one question per video")
+    parser.add_argument("--shards", type=int, default=1)
+    parser.add_argument("--shard", type=int, default=0, help="zero-based shard of the selected question list")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--output", type=Path, required=True)
@@ -143,6 +150,11 @@ def main():
         if args.offset or args.limit is not None:
             parser.error("--sample-videos selects from the full CSV; omit --limit and --offset")
         questions = sample_videos(questions, args.sample_videos, args.seed)
+    selection_count = len(questions)
+    if not 0 <= args.shard < args.shards <= selection_count:
+        parser.error("Require 0 <= shard < shards <= number of selected questions")
+    selection_hash = hashlib.sha256(json.dumps(questions, default=str).encode()).hexdigest()
+    questions = questions[args.shard::args.shards]
     if not questions:
         parser.error("No questions selected")
     if args.output.exists():
@@ -170,7 +182,8 @@ def main():
             print(f"{qid}  gold={answer}  " + " ".join(f"{m}={r['prediction']}" for m,r in rows.items()), flush=True)
             records.append(record)
             del prefix, blocks, probe
-        report = dict(summary=summarize(records), expiry_bins=paired_expiry_results(records),
+        report = dict(shard=args.shard, shards=args.shards, selection_count=selection_count,
+                      selection_hash=selection_hash, summary=summarize(records), paired=paired_report(records), expiry_bins=paired_expiry_results(records),
                       model=args.model, annotations=str(source), offset=args.offset, window=args.window,
                       distinct_videos=len({r["video"] for r in records}), sample_videos=args.sample_videos,
                       sampling_seed=args.seed if args.sample_videos else None)

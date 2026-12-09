@@ -92,7 +92,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model")
     parser.add_argument("--video")
-    parser.add_argument("--windows", type=int, nargs="+", default=[3,8,16,32])
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--windows", type=int, nargs="+")
+    group.add_argument("--fit-window", type=int, help="single tree pass through first eviction and question")
     parser.add_argument("--blocks", type=int, help="default: twice the largest window plus measured frames")
     parser.add_argument("--frames", type=int, default=8, help="measure final N frames for every window")
     parser.add_argument("--repeats", type=int, default=3)
@@ -100,12 +102,18 @@ def main():
     parser.add_argument("--question", default="What is happening in this video?")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
+    args.windows = [args.fit_window] if args.fit_window is not None else (args.windows or [3,8,16,32])
     if min(*args.windows, args.frames, args.repeats, args.warmups) < 1 or len(set(args.windows)) != len(args.windows):
         parser.error("Use distinct positive windows and positive frame, warmup and repeat counts")
     args.window = max(args.windows)
-    if args.blocks is None:
+    if args.fit_window is not None:
+        if args.blocks is not None:
+            parser.error("--fit-window sets blocks to window + 1")
+        args.blocks = args.window + 1
+        args.frames, args.warmups, args.repeats = 1, 0, 1
+    elif args.blocks is None:
         args.blocks = 2*args.window + args.frames
-    if args.blocks < 2*args.window + args.frames or bool(args.model) != bool(args.video):
+    if (args.fit_window is None and args.blocks < 2*args.window + args.frames) or bool(args.model) != bool(args.video):
         parser.error("Require blocks >= twice max window + measured frames; supply both model and video for GPU")
     if args.output.exists():
         parser.error("Output exists; use a new path")
@@ -140,6 +148,24 @@ def main():
                    device=torch.cuda.get_device_name() if cuda else "cpu", torch=torch.__version__,
                    prefix_tokens=prefix[0].size(1), question_tokens=probe[0].size(1),
                    block_tokens=[x.size(1) for x,_ in blocks]))
+        if args.fit_window is not None:
+            profile = Profile(cuda, False, args.window)
+            if cuda:
+                torch.cuda.reset_peak_memory_stats()
+            try:
+                logits, _ = run(args.window, "tree", profile)
+                if not torch.isfinite(logits).all():
+                    raise FloatingPointError("Nonfinite logits")
+            except torch.cuda.OutOfMemoryError:
+                write(dict(kind="out_of_memory", window=args.window,
+                           peak_allocated_bytes=torch.cuda.max_memory_allocated()))
+                raise
+            result = dict(kind="fit_complete", window=args.window, blocks=args.blocks, mode="tree",
+                          peak_allocated_bytes=torch.cuda.max_memory_allocated() if cuda else None,
+                          **profile.memory)
+            write(result)
+            print(json.dumps(result), flush=True)
+            return
         table = []
         for wi, window in enumerate(args.windows):
             samples = defaultdict(lambda: defaultdict(list))

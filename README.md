@@ -161,3 +161,25 @@ CUDA_VISIBLE_DEVICES=6 bash scripts/run_performance.sh --output p0-3090.jsonl
 * 问题前向从同步后的请求开始计至首 token logits 返回 CPU；重算模式在请求内处理整个保留窗口。其余模式在请求前摄入。若需要有意义的查询 P95，可调大 repeats；默认每窗口每模式只有 3 个查询样本。
 * `summary_bytes`、`attention_kv_bytes` 是最后一帧后、提问前的常驻张量底层存储，去除重复引用。按需重算模式在此时两者均为零。峰值是独立整帧趟中 PyTorch CUDA allocator 的 max_memory_allocated，含模型和共享输入，未计入 allocator 之外的 CUDA 分配。
 * JSONL 逐趟保存原始样本，每个窗口输出五组的 P50/P95 和样本数，最后打印 scan/tree 对照表及树更快的实测窗口列表。需要新文件名。CPU 流程检查可用 `bash scripts/run_performance.sh --tiny --windows 2 3 --frames 2 --repeats 2 --output p0-tiny.jsonl`。
+
+### P1 配对质量实验与容量检查
+
+```bash
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_streamingbench.sh --sample-videos 100 --seed 7 --window 3 --output qa-100-s7.jsonl
+python -m repro.quality qa-20videos-s7.jsonl
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_performance.sh --fit-window 128 --output fit128.jsonl
+```
+
+100 视频实验每视频一题；省略抽样参数可评测整个 CSV。新输出保留四个选项 logits 和最高两项的分差。末行 paired 按 carry→tree、scan→tree、tree→tree_fill 给出得失题、改选题号和准确率差（百分点）；95% 百分位区间用种子 7 对视频有放回抽样 2,000 次，同一视频的所有题一同进入样本，统计量按题数加权。区间只刻画当前数据集的抽样不确定性。旧版已完成 JSONL 可在 CPU 直接分析；旧数据的选项分差显示为 null。
+
+容量检查只运行一次 tree，默认本地视频需至少采出 129 帧（可用 VIDEO_PATH 指定），完成首轮淘汰及问题前向后报告 PyTorch 峰值分配。不重复预热、轮换模式或进行分项性能测量。容量结果不能用作稳态延迟。
+
+种子 7 的 100 视频实验较长。可将同一选择列表分成 10 份，每份 10 题（以下命令从仓库根目录运行）。只需重跑未完成的小批次；单个分片使用新文件名，合并时提供每个分片的一份完整输出。合并工具检查模型、窗口、题目列表摘要、分片编号和题数，再按视频计算总体区间。
+
+```bash
+for i in {0..9}; do
+  CUDA_VISIBLE_DEVICES=6 bash scripts/run_streamingbench.sh --window 3 --sample-videos 100 --seed 7 \
+    --shards 10 --shard "$i" --output "qa100-s7-part$i.jsonl" || break
+done
+python -m repro.quality qa100-s7-part{0..9}.jsonl > qa100-s7-report.json
+```
