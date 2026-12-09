@@ -146,3 +146,18 @@ CUDA_VISIBLE_DEVICES=6 bash scripts/run_diagnostics.sh --attention-order --outpu
 ```bash
 CUDA_VISIBLE_DEVICES=6 bash scripts/run_streamingbench.sh --window 3 --sample-videos 20 --seed 7 --output qa-20videos-s7.jsonl
 ```
+
+### P0：窗口、分阶段耗时与显存
+
+```bash
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_performance.sh --output p0-3090.jsonl
+```
+
+默认扫描 3、8、16、32 个 block，是本项目为 3090 选择的窗口容量。论文 §2 的 Figure 3 使用 Qwen3.5-9B、A100、128 **帧**的窗口比较重建与追加；§3.1 同时约束帧预算和 token 预算，允许每块帧数、token 数不同。此脚本按当前视频前端每秒采一帧，每帧一个图像块。
+
+默认对所有窗口复用同一视频前 72 个块的 embedding 和同一个问题。每个模式、每种窗口先完整预热一遍，再轮换模式顺序重复三轮。只统计所有窗口共同的末尾 8 帧，此时已越过最大环形窗口的首轮回绕。可指定 `--windows 3 8`、`--frames 12`、`--repeats 5`。自动所需时长为 2×最大窗口+测量帧数秒；可通过 `VIDEO_PATH` 选长视频，输入不足会报错。
+
+* `ingest` 是单独一趟测量、同步至设备完成的每块语言模型摄入墙钟毫秒数，含缓存维护。视觉预编码在扫描前进行。另一趟使用当前 CUDA stream 的 events，记录每帧的 KV 整理、状态重建、跨层摘要构造之和及摘要插入（树模式包含更新祖先）。分项不能直接相加代替整帧耗时。
+* 问题前向从同步后的请求开始计至首 token logits 返回 CPU；重算模式在请求内处理整个保留窗口。其余模式在请求前摄入。若需要有意义的查询 P95，可调大 repeats；默认每窗口每模式只有 3 个查询样本。
+* `summary_bytes`、`attention_kv_bytes` 是最后一帧后、提问前的常驻张量底层存储，去除重复引用。按需重算模式在此时两者均为零。峰值是独立整帧趟中 PyTorch CUDA allocator 的 max_memory_allocated，含模型和共享输入，未计入 allocator 之外的 CUDA 分配。
+* JSONL 逐趟保存原始样本，每个窗口输出五组的 P50/P95 和样本数，最后打印 scan/tree 对照表及树更快的实测窗口列表。需要新文件名。CPU 流程检查可用 `bash scripts/run_performance.sh --tiny --windows 2 3 --frames 2 --repeats 2 --output p0-tiny.jsonl`。

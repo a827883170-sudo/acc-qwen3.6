@@ -76,7 +76,7 @@ def positions(ids, offset):
     return torch.arange(offset, offset + ids.size(1), device=ids.device).view(1,1,-1).expand(3,1,-1)
 
 
-def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *, question_only=False, state_sink=None, observer=None):
+def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *, question_only=False, state_sink=None, observer=None, profile=None):
     cache = None
     capture = {}
     dtype = torch.bfloat16 if prefix[0].is_cuda else torch.float32
@@ -86,7 +86,11 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *
     stores = {}
     def wrap(fn, idx):
         def record(query, key, value, **kw):
+            if profile is not None:
+                profile.begin("summary_build")
             capture[idx] = summarize(key, value, kw["g"], kw["beta"], dtype)
+            if profile is not None:
+                profile.end("summary_build")
             return fn(query, key, value, **kw)
         return record
 
@@ -139,11 +143,15 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *
                     originals.append((mod, name, fn))
                     setattr(mod, name, wrap(fn, idx))
         for i, block in enumerate(blocks):
+            if profile is not None:
+                profile.begin_frame(i)
             if mode == "recompute":
                 cache = None
                 out = forward([prefix, *blocks[max(0,i-window+1):i+1]], None)
             else:
                 if i >= window:
+                    if profile is not None:
+                        profile.begin("kv_eviction")
                     start = prefix[0].size(1)
                     end = start + blocks[i-window][0].size(1)
                     if mode == "tree_fill":
@@ -154,8 +162,12 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *
                                 for name in ("keys", "values"):
                                     t = getattr(layer, name)
                                     setattr(layer, name, torch.cat((t[..., :start, :], t[..., end:, :]), -2))
+                    if profile is not None:
+                        profile.end("kv_eviction")
                     if observer is not None:
                         observer("evict", i, cache, offset)
+                    if profile is not None and stores:
+                        profile.begin("reconstruct")
                     for idx, store in stores.items():
                         slot = i % window
                         if mode.startswith("tree"):
@@ -166,20 +178,30 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *
                         for node in nodes:
                             state = apply(state, node)
                         cache.layers[idx].recurrent_states[0].copy_(state)
+                    if profile is not None and stores:
+                        profile.end("reconstruct")
                 out = forward([block], cache)
                 if mode == "tree_fill":
                     owners.extend([i] * block[0].size(1))
+                if profile is not None and stores:
+                    profile.begin("summary_insert")
                 for idx, store in stores.items():
                     if mode.startswith("tree"):
                         store.put(i % window, capture.pop(idx))
                     else:
                         store[i % window] = capture.pop(idx)
+                if profile is not None and stores:
+                    profile.end("summary_insert")
             cache = out.past_key_values
             if observer is not None:
                 observer("append", i, cache, offset)
             if not question_only:
                 results.append(head(out.last_hidden_state[:, -1]).float().cpu())
             del out
+            if profile is not None:
+                profile.end_frame()
+                if i == len(blocks) - 1:
+                    profile.snapshot(cache, stores)
         for mod, name, fn in originals:
             setattr(mod, name, fn)
         originals.clear()
