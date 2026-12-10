@@ -1,0 +1,66 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Spool 滑窗推理验证 · Qwen3.5-4B</title><style>
+:root{--ink:#172b32;--soft:#48616b;--accent:#007267;--line:#cbd7d6}*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#f5f7f4;font:16px/1.7 "Source Sans 3","Noto Sans CJK SC",system-ui,sans-serif}main,header>div,nav>div{max-width:1140px;margin:auto;padding:0 32px}header{background:#083b3e;color:#fff;padding:46px 0 34px}header small{color:#abded4;letter-spacing:.06em}h1{font-size:clamp(30px,5vw,54px);line-height:1.18;margin:15px 0}header p{max-width:820px;color:#dcece9}nav{background:white;border-bottom:1px solid var(--line)}nav>div{display:flex;flex-wrap:wrap;gap:20px;padding-top:12px;padding-bottom:12px}a{color:var(--accent);text-underline-offset:4px}main{padding-bottom:44px}section{margin:38px 0}h2{font-size:26px;line-height:1.4;border-bottom:2px solid var(--ink);padding-bottom:6px}h3{font-size:19px;margin:24px 0 6px}p{margin:8px 0 14px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.card{border-top:4px solid var(--accent);padding:14px 18px;background:white}.card strong{display:block;font-size:32px;line-height:1.3;color:var(--accent)}.scroll{overflow:auto;margin:12px 0}table{border-collapse:collapse;width:100%;font-size:14px;background:white;font-variant-numeric:tabular-nums}th,td{padding:8px 11px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th{background:#e3ede9}th:first-child,td:first-child{text-align:left}.note,small{color:var(--soft)}.bars{display:grid;grid-template-columns:70px 1fr 72px;align-items:center;gap:7px 10px;max-width:700px}.track{background:#dae6e2;height:15px}.bar{height:100%;background:#45988d}.track.tree .bar{background:#075c59}details{background:white;border:1px solid var(--line);padding:10px 16px;margin:12px 0}summary{cursor:pointer;font-weight:bold}code,pre{font-family:"IBM Plex Mono",monospace}pre{overflow:auto;padding:12px;background:#e5ece9}li{margin:6px 0}@media(max-width:720px){.grid{grid-template-columns:1fr}main,header>div,nav>div{padding-left:16px;padding-right:16px}}@media print{nav{display:none}.scroll{overflow:visible}th,td{white-space:normal;padding:4px}section{break-inside:auto}.card,table{break-inside:avoid}}</style>
+<header><div><small>Qwen3.5-4B · 单张 RTX 3090 24 GiB · 2026-12-10</small><h1>Spool 滑窗推理验证</h1><p>在目前完成的 740 道实时视觉题上，carry 用更少显存和回放时间取得了与树重建接近的总分。线段树的收益体现在加速状态重建，以及提前维护窗口后缩短查询等待。</p></div></header>
+<nav aria-label="报告目录"><div><a href="#current">当前结果</a><a href="#method">实现与测量</a><a href="#history">早期实验</a><a href="#memory">显存与边界</a><a href="#next">后续验证</a></div></nav><main>
+<section id="current"><h2>128 帧窗口的阶段性结果</h2><p>服务器快照时间为 2026-12-10 17:13:41 UTC。已完成 148 个视频，每个视频 5 道题，共 740 题，均来自 Real-Time Visual Understanding。每秒采一帧，2 帧组成一个 block，各流式模式均记录到 26,179 次满窗淘汰。64 帧和 4 帧窗口当时尚无已完成检查点。</p>
+<div class="grid"><div class="card"><strong>535 / 740</strong>tree 答对题数，carry 为 536</div><div class="card"><strong>−27.1%</strong>tree 相对 scan 的接入 P50</div><div class="card"><strong>+6.01 GiB</strong>tree 相对 carry 的峰值显存</div></div>
+<div class="scroll"><table><thead><tr><th scope="col">模式</th><th scope="col">正确数</th><th scope="col">准确率</th><th scope="col">平均 KL</th><th scope="col">接入 P50 / P95¹</th><th scope="col">查询 P50 / P95²</th><th scope="col">峰值 GiB</th><th scope="col">累计回放 s</th></tr></thead><tbody>
+<tr><td>recompute</td><td>501</td><td>67.70%</td><td>0</td><td>—</td><td>1,164 / ≈13,460</td><td>10.27</td><td>1901</td></tr>
+<tr><td>carry</td><td>536</td><td>72.43%</td><td>2.287</td><td>61.63 / 73.71</td><td>67.84 / 260.70</td><td>9.644</td><td>2343</td></tr>
+<tr><td>scan</td><td>533</td><td>72.03%</td><td>2.493</td><td>186.60 / 249.20</td><td>66.74 / 80.25</td><td>12.69</td><td>6165</td></tr>
+<tr><td>tree</td><td>535</td><td>72.30%</td><td>2.494</td><td>136.10 / 177.40</td><td>66.60 / 79.91</td><td>15.65</td><td>4899</td></tr>
+</tbody></table></div>
+<p class="note">¹ 满窗后每个双帧 block 的接入耗时，单位 ms。² 从问题请求开始到首 token logits 返回，单位 ms。KL 参考分布来自同题窗口重算。峰值取各已完成会话的 PyTorch 活跃 GPU 分配最大值，回放时间不含共享视觉预处理。</p><h3>视频接入的成本</h3><div class="bars" aria-label="淘汰时每块接入中位数，单位毫秒">
+<span>carry</span><div class="track carry"><div class="bar" style="width:30.82%"></div></div><span>61.6 ms</span>
+<span>scan</span><div class="track scan"><div class="bar" style="width:93.30%"></div></div><span>186.6 ms</span>
+<span>tree</span><div class="track tree"><div class="bar" style="width:68.05%"></div></div><span>136.1 ms</span>
+</div><ul><li><b>对 carry：</b>tree 接入耗时约为 2.21 倍，累计回放约为 2.09 倍。两者净差一题，尚缺逐视频配对结果来判断精度差异。tree 的查询 P95 更低，约 80 ms 对 261 ms；这项尾延迟差异还需重复测量确认。</li><li><b>对 scan：</b>两者都重建 GDN 状态。树将接入 P50 从 186.6 降至 136.1 ms，额外消耗约 2.96 GiB 峰值显存。</li><li><b>对窗口重算：</b>tree 的查询 P50 快约 17.5 倍。按每视频五题的实测频率，按需重算的累计回放仍最短。重算同时提供 KL 参考；任务正确性由数据集答案判定。</li></ul></section>
+<section id="method"><h2>项目实现与测量范围</h2><p>模型含 24 个 GDN 层和 8 个全注意力层。每个视频 block 的 token 顺序输入模型，各 GDN 层记录仿射变换 <code>F(S) = SA + B</code>。区间摘要按时间顺序合成。淘汰时从固定前缀状态出发，应用保留区间的摘要，以移除过期 block 的直接更新。保留摘要在其原始上下文中形成，输出仍可能偏离窗口重算。</p>
+<div class="scroll"><table><thead><tr><th scope="col">实现</th><th scope="col">窗口滑动与查询行为</th></tr></thead><tbody>
+<tr><td>recompute</td><td>在每个提问时刻重算可见窗口</td></tr>
+<tr><td>carry</td><td>淘汰旧 attention KV，直接沿用现有 GDN state</td></tr>
+<tr><td>scan</td><td>保存各 block 摘要；淘汰后顺序应用，再接入新块</td></tr>
+<tr><td>tree</td><td>额外缓存区间摘要，使用线段树重建</td></tr>
+<tr><td>tree_fill（早期消融）</td><td>在 tree 上用尾部 KV 填补过期槽位，并支持 RoPE 位置平移</td></tr>
+<tr><td>recompute_each_block（扩展调度）</td><td>每块到达即重算；当前核心四模式快照未启用</td></tr>
+</tbody></table></div>
+<p>环境为 PyTorch 2.6.0+cu124、Transformers 5.17.0、FLA 0.3.0、BF16。视频按 1 FPS、224×224 预编码，特征暂存主存再按需送入 GPU。查询从视频状态分支，避免影响后续帧。在块的第一帧提问时只处理已到达的帧；整块淘汰使已满窗口在奇数秒可见 127 帧、偶数秒可见 128 帧。</p>
+<p>StreamingBench 主集覆盖 900 个视频、4,500 题，另报 50 条主动输出标注。选择题比较 A/B/C/D 首 token，顺序问答带入此前的标注问答；主动输出按秒轮询并记录触发误差。Omni-Source 以仅视觉输入评估。当前数据是离线单流回放，未计入线上排队、网络或并发负载。</p></section>
+<section id="history"><h2>早期实验与正确性检查</h2><h3>单帧成块，10 个长视频的同题窗口扫描</h3><p>每个视频一题，提问时间均超过 128 秒。下面三个窗口使用相同的 10 题。接入时间单位为 ms/单帧 block，与上方双帧结果分别解读。</p>
+<div class="scroll"><table><thead><tr><th scope="col">帧</th><th scope="col">模式</th><th scope="col">答对</th><th scope="col">接入 P50</th><th scope="col">接入 P95</th><th scope="col">查询 P50</th><th scope="col">查询 P95</th><th scope="col">峰值 GiB</th></tr></thead><tbody>
+<tr><td>3</td><td>recompute</td><td>6/10</td><td>—</td><td>—</td><td>229.11</td><td>10033.92</td><td>8.91</td></tr>
+<tr><td>3</td><td>carry</td><td>9/10</td><td>58.56</td><td>65.06</td><td>61.80</td><td>220.81</td><td>8.85</td></tr>
+<tr><td>3</td><td>scan</td><td>8/10</td><td>93.68</td><td>119.07</td><td>60.78</td><td>221.74</td><td>9.10</td></tr>
+<tr><td>3</td><td>tree</td><td>8/10</td><td>99.29</td><td>127.06</td><td>61.44</td><td>10003.88</td><td>9.23</td></tr>
+<tr><td>3</td><td>tree_fill</td><td>8/10</td><td>100.55</td><td>128.58</td><td>61.42</td><td>231.31</td><td>9.19</td></tr>
+<tr><td>64</td><td>recompute</td><td>7/10</td><td>—</td><td>—</td><td>787.70</td><td>13906.23</td><td>9.49</td></tr>
+<tr><td>64</td><td>carry</td><td>8/10</td><td>59.02</td><td>71.39</td><td>61.91</td><td>73.44</td><td>9.04</td></tr>
+<tr><td>64</td><td>scan</td><td>8/10</td><td>165.26</td><td>221.61</td><td>61.38</td><td>72.29</td><td>12.13</td></tr>
+<tr><td>64</td><td>tree</td><td>8/10</td><td>116.04</td><td>151.70</td><td>61.92</td><td>84.37</td><td>15.09</td></tr>
+<tr><td>64</td><td>tree_fill</td><td>8/10</td><td>117.19</td><td>119.08</td><td>61.66</td><td>62.77</td><td>15.08</td></tr>
+<tr><td>128</td><td>recompute</td><td>9/10</td><td>—</td><td>—</td><td>1359.83</td><td>13598.94</td><td>10.14</td></tr>
+<tr><td>128</td><td>carry</td><td>7/10</td><td>59.71</td><td>60.70</td><td>66.15</td><td>88.72</td><td>9.25</td></tr>
+<tr><td>128</td><td>scan</td><td>7/10</td><td>240.60</td><td>254.62</td><td>62.72</td><td>68.57</td><td>15.34</td></tr>
+<tr><td>128</td><td>tree</td><td>7/10</td><td>120.76</td><td>124.04</td><td>62.84</td><td>66.40</td><td>21.29</td></tr>
+<tr><td>128</td><td>tree_fill</td><td>7/10</td><td>122.69</td><td>124.52</td><td>63.09</td><td>63.79</td><td>21.27</td></tr>
+</tbody></table></div>
+<p>3 帧下顺序重建较快；64 和 128 帧下树接入更快。128 帧时 tree 比 scan 的接入中位数快约两倍。tree_fill 相对 tree 仅节省约 17 MiB，接入中位数从 120.76 增至 122.69 ms。当前 DynamicCache 支持填洞和切片；论文使用的 KV 尾页回收仍是实现差异，因此核心评测暂缓 KV Filling。</p><h3>稳态分阶段测试 · P0</h3>
+<div class="scroll"><table><thead><tr><th scope="col">窗口（单帧块）</th><th scope="col">重建 ms：scan / tree</th><th scope="col">接入 ms：scan / tree</th><th scope="col">额外摘要 MiB</th></tr></thead><tbody>
+<tr><td>3</td><td>2.703 / 2.691</td><td>93.782 / 98.271</td><td>96</td></tr>
+<tr><td>8</td><td>8.620 / 3.927</td><td>99.771 / 103.759</td><td>336</td></tr>
+<tr><td>16</td><td>17.896 / 5.091</td><td>108.441 / 107.613</td><td>720</td></tr>
+<tr><td>32</td><td>36.773 / 6.233</td><td>129.510 / 112.537</td><td>1488</td></tr>
+</tbody></table></div>
+<p>同一段视频中，重建阶段节省的时间随窗口扩大而增加。树的构造和插入也消耗时间，本轮整块接入从 16 个 block 起才观察到净收益。</p><h3>3 帧小窗口的问答验证</h3>
+<div class="scroll"><table><thead><tr><th scope="col">独立测试批次</th><th scope="col">recompute</th><th scope="col">carry</th><th scope="col">scan</th><th scope="col">tree</th><th scope="col">tree_fill</th></tr></thead><tbody>
+<tr><td>前 5 题</td><td>3/5</td><td>3/5</td><td>4/5</td><td>4/5</td><td>4/5</td></tr>
+<tr><td>种子 7，20 视频</td><td>10/20</td><td>10/20</td><td>11/20</td><td>12/20</td><td>12/20</td></tr>
+<tr><td>100 视频计划，第 0 分片</td><td>8/10</td><td>9/10</td><td>8/10</td><td>8/10</td><td>8/10</td></tr>
+</tbody></table></div>
+<p>各批次按各自分母列出，可能有题目重叠。100 视频计划只有第 0 分片的结果可供本报告核对。</p>
+<h3>数值与容量验证</h3><ul><li>CPU tiny 测试中五种模式首选 token 均为 28，tree_fill 相对 tree 的最大绝对差为 4.47×10⁻⁸。4B 单视频诊断中首选 token 同为 248068，tree_fill 相对 tree 的最大绝对差为 0.28125。</li><li>GDN 逐层检查中，摘要对 FP32 参考的最大相对误差为 0.256%，对实际 kernel 为 0.395%；累计 BF16 重建对 kernel 的最坏相对误差为 0.518%。</li><li>固定 Q/K/V 的 40 次 attention 排列比较中，重复调用的最坏相对误差为 0，置换 KV 后 BF16 为 5.49×10⁻⁴，FP32 为 1.99×10⁻⁷。强制 RoPE 平移时，首次可见差异在 block 1、第 3 层的 key，value 当时一致。</li><li>128 帧、单帧成块的容量检查完成了第 129 块和一次查询。树摘要 11.95 GiB，峰值 21.11 GiB；独立十题扫描的最大峰值为 21.29 GiB。</li></ul></section>
+<section id="memory"><h2>显存为何随分块方式改变</h2><p>4B 的每个摘要节点跨 24 个 GDN 层、每层 32 个 value head，每个 head 保存两张 128×128 的 BF16 矩阵，合计 <b>48 MiB/节点</b>。128 帧按两帧分块时，64 个叶节点占 3.00 GiB，63 个内部节点再占 2.953 GiB，整树占 5.953 GiB。这与 740 题结果中 scan→tree 的峰值增量 2.96 GiB 对应。</p><p>按一帧一块，128 帧需 255 个节点，树摘要增至 11.953 GiB。对 1,024 帧而言，若改用 16 帧一块，同样只需 127 个节点；窗口 KV 和单次前向的临时分配还会增长，当前尚无这一配置的 3090 实测。</p>
+<p>论文 Table 4 的 Qwen3.5-9B 从 Naive Cache 到加入线段树，峰值由 30.93 升至 33.93 GiB，再加 KV Filling 降至 32.16 GiB。项目中的 scan 最接近逐块缓存的 Naive Cache。论文的峰值差与本项目的树张量大小口径不同；这里采用的两帧分块是本项目的设置。</p></section>
+<section id="next"><h2>什么结果会改变当前判断</h2><p>优先读取已淘汰超过两个窗口的回溯题，统计仅 tree 答对、仅 carry 答对的题数，以及两者相对窗口重算的 KL。按视频重采样计算准确率差的 95% 区间。若大量淘汰后仍未观察到质量收益，当前硬件下 carry 的显存与接入优势将更具部署意义。</p>
+<p>这份报告固定使用用户提供的快照。后续 64/4 帧窗口、其他任务子集和全量完成时间有待服务器结果。运行期间可在仓库根目录用以下命令查看最新已落盘数据。</p><pre>python scripts/snapshot_stream.py results/full-stream-core</pre>
+<p><a href="https://github.com/a827883170-sudo/acc-qwen3.6/tree/8572ba9">对应代码版本</a> · <a href="https://arxiv.org/pdf/2611.23228">Spool 论文</a> · <a href="https://huggingface.co/datasets/mjuicem/StreamingBench">StreamingBench 数据卡</a></p></section></main></html>
