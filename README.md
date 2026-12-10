@@ -224,3 +224,16 @@ CUDA_VISIBLE_DEVICES=6 bash scripts/run_full_stream.sh
 ```bash
 CUDA_VISIBLE_DEVICES=6 RESULT_DIR=results/full-stream-core bash scripts/run_full_stream.sh --core
 ```
+
+### DeltaS 与 carry 的同预算对照
+
+`scripts/run_deltas.sh qa` 默认回放 StreamingBench 实时视觉理解的 500 个视频 / 2,500 题，沿用 1 FPS、224×224、两帧一块与标注提问时间。三个方法都连续更新 GDN，保留原始 RoPE 坐标，按同一每层 token 预算在 block 前向完成后整理全注意力 KV。近期对照保留 sink 与最新 token；uniform、deltas 保护相同的近期区和 sink，在中间历史按原始到达时间分桶。uniform 使用固定种子的均匀随机优先级，deltas 使用逐层相对 Frobenius 范数变化的平均值，同块分值相等时用相同随机优先级打破平局。配额空缺按优先级补足，保留集合按原始顺序排列。奇数帧问题在单独分支只读取已到达的第一帧。实验参数对齐本项目，原论文使用 9B、2 FPS。
+
+```bash
+CUDA_VISIBLE_DEVICES=5 bash scripts/run_deltas.sh qa --budget 8192 --out results/deltas-8k
+CUDA_VISIBLE_DEVICES=5 bash scripts/run_deltas.sh capacity --budget 8192 --output capacity-8k.jsonl
+```
+
+QA 每视频保存检查点；同一结果目录同时只运行一个进程。report.json 给出全部题、淘汰前后及 Counting 的准确率、视频聚类配对区间、时延和显存。QA 时间基于预编码输入，模式顺序按视频轮换。设置 `--videos 5 --out results/deltas-smoke` 可试跑前五个视频。旧的按帧预算的 carry 实验与这里按 token 预算的 recent 对照分别比较。
+
+容量测试共享一份模型权重，为每路分配独立且已满的 GDN 和 KV 缓存。单 GPU 单线程轮转，使用相同预处理图像构造受控负载，每路每轮实际执行两次视觉编码、一块语言模型接入及淘汰；每路默认每四块触发一次短问题并算到首 token logits。按同步到达和实测服务耗时计算虚拟到达队列。默认测 12 轮、1 FPS、查询 P95 上限 2 秒；实时通过要求每路完成时间均在下个块到达前且查询 P95 达标。排除视频解码、网络、文本续写与动态批处理。逐策略倍增再二分搜索，JSONL 记录各探测点、OOM、显存与延迟。max_tested_fit 是通过完整测量的最大已测显存容量，max_tested_realtime 是满足该负载期限的最大已测路数；搜索假定容量随负载单调，时延有抖动，临界值可增加轮数复测。达到 `--max-streams` 时结果为下界。应在独占空闲卡上执行，严禁与正在计时的 QA 在同一卡同时跑。
