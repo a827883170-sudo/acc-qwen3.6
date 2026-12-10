@@ -18,7 +18,8 @@ from .run import positions, q, run_mode, video_blocks
 from .stream_data import SPLITS, read_dataset
 from .window_sweep import save
 
-MODES = ("recompute", "carry", "scan", "tree", "recompute_each_block")
+CORE_MODES = ("recompute", "carry", "scan", "tree")
+MODES = (*CORE_MODES, "recompute_each_block")
 
 
 def pair_frames(frames):
@@ -49,10 +50,16 @@ class ReplayProfile(Profile):
             self.frames[-1]["ms"]["ingest"] = 1000 * (time.perf_counter() - self.wall_start)
 
 
-def replay(model, prefix, frames, pairs, probes, window, mode, proactive=False):
+def replay(model, prefix, frames, pairs, probes, window, mode, proactive=False, stage=None):
     lm = model.model.language_model
     cap = window // 2
     profile = ReplayProfile(prefix[0].is_cuda, False, cap)
+    if stage:
+        print(
+            f"{stage} {mode}: {len(pairs)} blocks, {sum(map(len, probes.values()))} scheduled queries",
+            flush=True,
+        )
+    last_log = time.monotonic()
     predictions = {}
     odd_cost = {}
     query_total = 0.0
@@ -60,6 +67,8 @@ def replay(model, prefix, frames, pairs, probes, window, mode, proactive=False):
     def ask(t, cache, forward, parts):
         nonlocal query_total
         for qid, probe, labels, ids, *on_trigger in probes.get(t, ()):
+            if stage and mode == "recompute":
+                print(f"{stage} {mode}: query {qid} at frame {t}", flush=True)
             profile.sync()
             started = time.perf_counter()
             # Questions branch off the video-only state. GDN and convolution caches mutate in-place.
@@ -103,6 +112,10 @@ def replay(model, prefix, frames, pairs, probes, window, mode, proactive=False):
                 raise Triggered
 
     def on_block(i, phase, cache, forward):
+        nonlocal last_log
+        if phase == "after" and stage and time.monotonic() - last_log >= 15:
+            print(f"{stage} {mode}: block {i + 1}/{len(pairs)}", flush=True)
+            last_log = time.monotonic()
         # At an odd timestamp inside a pair, branch after eviction, before the second frame arrives.
         if phase == "before":
             t = 2 * i + 1
@@ -172,7 +185,7 @@ def replay(model, prefix, frames, pairs, probes, window, mode, proactive=False):
     )
 
 
-def session(model, tokenizer, processor, items, window, warm):
+def session(model, tokenizer, processor, items, window, warm, *, modes=MODES, sparse_replay=True):
     first = items[0]
     proactive = "target" in first
     start = first["at"] if proactive else 0
@@ -180,6 +193,7 @@ def session(model, tokenizer, processor, items, window, warm):
     args = SimpleNamespace(
         model=None, video=first["video"], blocks=end - start, window=window, question=""
     )
+    print(f"Decoding and encoding {end - start} frames for {len(items)} question(s)", flush=True)
     begin = time.perf_counter()
     prefix, frames, _ = video_blocks(
         model,
@@ -189,6 +203,7 @@ def session(model, tokenizer, processor, items, window, warm):
         cutoff=end - start,
         start_second=start,
         cpu_frames=True,
+        log_progress=True,
     )
     if len(frames) < end - start and not proactive:
         raise ValueError(
@@ -235,9 +250,17 @@ def session(model, tokenizer, processor, items, window, warm):
         n = min(len(frames), window + 2)
         # Exercise the same kernels and query branches without retaining warmup measurements.
         one = next(iter(probes.values()))[:1]
-        for mode in MODES:
+        for mode in modes:
             replay(
-                model, prefix, frames[:n], pair_frames(frames[:n]), {n: one}, window, mode, proactive
+                model,
+                prefix,
+                frames[:n],
+                pair_frames(frames[:n]),
+                {n: one},
+                window,
+                mode,
+                proactive,
+                stage="warmup",
             )
     records = {
         x["id"]: {
@@ -256,8 +279,10 @@ def session(model, tokenizer, processor, items, window, warm):
     }
     perf = {}
     sparse = {}
-    for mode in MODES:
-        results, perf[mode] = replay(model, prefix, frames, pairs, probes, window, mode, proactive)
+    for mode in modes:
+        results, perf[mode] = replay(
+            model, prefix, frames, pairs, probes, window, mode, proactive, stage="scored"
+        )
         if mode == "recompute" and not proactive:
             reference = {key: value[1].double() for key, value in results.items()}
         for item in items:
@@ -286,10 +311,12 @@ def session(model, tokenizer, processor, items, window, warm):
                 }
             records[qid]["modes"][mode] = data
         del results
-        if not proactive:
+        if sparse_replay and not proactive:
             # Same stream endpoint, one last question versus the observed multi-question schedule.
             t = max(probes)
-            _, measurement = replay(model, prefix, frames, pairs, {t: probes[t][-1:]}, window, mode)
+            _, measurement = replay(
+                model, prefix, frames, pairs, {t: probes[t][-1:]}, window, mode, stage="sparse"
+            )
             sparse[mode] = measurement["total_ms"]
     return {
         "records": list(records.values()),
@@ -300,7 +327,7 @@ def session(model, tokenizer, processor, items, window, warm):
     }
 
 
-def report(sessions):
+def report(sessions, modes=MODES):
     records = [r for s in sessions for r in s["records"]]
     summary = {}
     for split in (*SPLITS, "Proactive_Output_50"):
@@ -314,7 +341,7 @@ def report(sessions):
             "modes": {},
         }
         out["input_modality"] = "vision_only"
-        for mode in MODES:
+        for mode in modes:
             ms = [t for r in rows for t in r["modes"][mode]["query_ms"]]
             per = [s["performance"][mode] for s in sub]
             blocks = [t for p in per for t in p["eviction_block_ms"]]
@@ -339,7 +366,7 @@ def report(sessions):
                     for name, value in sample.items():
                         phases[name].append(value)
             metrics["sampled_phase_ms"] = {name: stats(values) for name, values in phases.items()}
-            if not split.startswith("Proactive_Output"):
+            if mode in sub[0]["sparse_total_ms"]:
                 metrics["one_last_query_replay_seconds"] = (
                     sum(s["sparse_total_ms"][mode] for s in sub) / 1000
                 )
@@ -382,7 +409,7 @@ def report(sessions):
                             ),
                             "mean_kl": statistics.mean(r["modes"][m]["kl"] for r in selected),
                         }
-                        for m in MODES
+                        for m in modes
                     }
                     out["paired"][name] = {
                         m: compare(selected, m, "tree", 7) for m in ("recompute", "carry", "scan")
@@ -401,7 +428,13 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--windows", type=int, nargs="+", default=[128, 64, 4])
     parser.add_argument("--preflight", action="store_true")
+    parser.add_argument(
+        "--core",
+        action="store_true",
+        help="Evaluate the four primary modes on every question, with one scored replay per mode",
+    )
     a = parser.parse_args()
+    modes = CORE_MODES if a.core else MODES
     if any(w < 2 or w % 2 for w in a.windows) or len(set(a.windows)) != len(a.windows):
         parser.error("Choose distinct positive even frame windows for two-frame block eviction")
     source = a.annotations or next(
@@ -430,7 +463,8 @@ def main():
         "gpu": torch.cuda.get_device_name(),
         "torch": str(torch.__version__),
         "windows": a.windows,
-        "modes": list(MODES),
+        "modes": list(modes),
+        "sparse_replay": not a.core,
         "frames_per_block": 2,
         "fps": 1,
     }
@@ -457,16 +491,25 @@ def main():
                 path = directory / f"{i:04d}-{j}.json"
                 if not path.exists():
                     print(f"W={window} {i + 1}/{len(groups)} {unit[0]['id']}", flush=True)
-                    result = session(model, tokenizer, processor, unit, window, not warmed)
+                    result = session(
+                        model,
+                        tokenizer,
+                        processor,
+                        unit,
+                        window,
+                        not warmed,
+                        modes=modes,
+                        sparse_replay=not a.core,
+                    )
                     save(path, result)
                     warmed = True
                 result = json.loads(path.read_text())
                 if [r["question_id"] for r in result["records"]] != [x["id"] for x in unit] or any(
-                    r["window"] != window or set(r["modes"]) != set(MODES) for r in result["records"]
+                    r["window"] != window or set(r["modes"]) != set(modes) for r in result["records"]
                 ):
                     raise ValueError(f"Incompatible checkpoint: {path}")
                 sessions.append(result)
-        save(directory / "report.json", report(sessions))
+        save(directory / "report.json", report(sessions, modes))
         print(f"Completed W={window}: {directory / 'report.json'}", flush=True)
 
 

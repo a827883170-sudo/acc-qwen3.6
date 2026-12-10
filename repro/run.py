@@ -31,7 +31,7 @@ def tiny():
         return q.Qwen3_5ForCausalLM(cfg).eval()
 
 
-def video_blocks(model, args, *, tokenizer=None, processor=None, cutoff=None, answer_prefix="", start_second=0, cpu_frames=False):
+def video_blocks(model, args, *, tokenizer=None, processor=None, cutoff=None, answer_prefix="", start_second=0, cpu_frames=False, log_progress=False):
     from transformers import Qwen2VLImageProcessorPil, AutoTokenizer
     from PIL import Image
     tokenizer = tokenizer or AutoTokenizer.from_pretrained(args.model, local_files_only=True)
@@ -47,6 +47,7 @@ def video_blocks(model, args, *, tokenizer=None, processor=None, cutoff=None, an
            "-frames:v", str(args.blocks), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
     frames = subprocess.run(cmd, check=True, stdout=subprocess.PIPE).stdout
     stride = 224 * 224 * 3
+    last_log = time.monotonic()
     for start in range(0, len(frames), stride):
         img = Image.frombytes("RGB", (224, 224), frames[start:start+stride])
         data = processor(images=[img], return_tensors="pt").to(device)
@@ -63,6 +64,9 @@ def video_blocks(model, args, *, tokenizer=None, processor=None, cutoff=None, an
         pos += offset
         offset = int(pos.max()) + 1
         blocks.append((emb.cpu(), pos.cpu()) if cpu_frames else (emb, pos))
+        if log_progress and time.monotonic()-last_log >= 15:
+            print(f"Vision encoder: {len(blocks)}/{len(frames)//stride} frames", flush=True)
+            last_log = time.monotonic()
     if not blocks:
         raise ValueError(f"No frames available before query: {args.video}")
     if cutoff is None and len(blocks) <= args.window:

@@ -218,3 +218,9 @@ CUDA_VISIBLE_DEVICES=6 bash scripts/run_full_stream.sh
 - 准确率按数据集和过期程度给出配对差异，95% 区间按视频重采样。主动输出与选择题分别报告。不同触发时刻会改变主动输出实际处理的帧数，比较流速时优先使用固定终点的选择题结果。
 
 [数据卡与六份 CSV](https://huggingface.co/datasets/mjuicem/StreamingBench/tree/48872fa707124474ce4c5172ddc58efb8bc88058/StreamingBench) · [官方评测实现](https://github.com/THUNLP-MT/StreamingBench/tree/main/src/benchmark)
+
+只运行四个核心对照可使用以下命令。题目、可见帧和打分协议均与完整实验一致；额外的逐块重算和单题回放仍可用默认命令单独评估。为不同配置使用各自的结果目录。
+
+```bash
+CUDA_VISIBLE_DEVICES=6 RESULT_DIR=results/full-stream-core bash scripts/run_full_stream.sh --core
+```
