@@ -31,7 +31,7 @@ def tiny():
         return q.Qwen3_5ForCausalLM(cfg).eval()
 
 
-def video_blocks(model, args, *, tokenizer=None, processor=None, cutoff=None, answer_prefix=""):
+def video_blocks(model, args, *, tokenizer=None, processor=None, cutoff=None, answer_prefix="", start_second=0, cpu_frames=False):
     from transformers import Qwen2VLImageProcessorPil, AutoTokenizer
     from PIL import Image
     tokenizer = tokenizer or AutoTokenizer.from_pretrained(args.model, local_files_only=True)
@@ -42,7 +42,8 @@ def video_blocks(model, args, *, tokenizer=None, processor=None, cutoff=None, an
     offset = prefix.size(1)
     blocks = []
     duration = [] if cutoff is None else ["-t", str(cutoff)]
-    cmd = ["ffmpeg", "-v", "error", *duration, "-i", args.video, "-vf", "fps=1,scale=224:224",
+    seek = ["-ss", str(start_second)] if start_second else []
+    cmd = ["ffmpeg", "-v", "error", *seek, *duration, "-i", args.video, "-vf", "fps=1,scale=224:224",
            "-frames:v", str(args.blocks), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
     frames = subprocess.run(cmd, check=True, stdout=subprocess.PIPE).stdout
     stride = 224 * 224 * 3
@@ -61,7 +62,7 @@ def video_blocks(model, args, *, tokenizer=None, processor=None, cutoff=None, an
                                             image_grid_thw=data.image_grid_thw)
         pos += offset
         offset = int(pos.max()) + 1
-        blocks.append((emb, pos))
+        blocks.append((emb.cpu(), pos.cpu()) if cpu_frames else (emb, pos))
     if not blocks:
         raise ValueError(f"No frames available before query: {args.video}")
     if cutoff is None and len(blocks) <= args.window:
@@ -76,7 +77,7 @@ def positions(ids, offset):
     return torch.arange(offset, offset + ids.size(1), device=ids.device).view(1,1,-1).expand(3,1,-1)
 
 
-def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *, question_only=False, state_sink=None, observer=None, profile=None):
+def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *, question_only=False, state_sink=None, observer=None, profile=None, stream_query=None):
     cache = None
     capture = {}
     dtype = torch.bfloat16 if prefix[0].is_cuda else torch.float32
@@ -86,6 +87,8 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *
     stores = {}
     def wrap(fn, idx):
         def record(query, key, value, **kw):
+            if querying:
+                return fn(query, key, value, **kw)
             if profile is not None:
                 profile.begin("summary_build")
             capture[idx] = summarize(key, value, kw["g"], kw["beta"], dtype)
@@ -97,7 +100,8 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *
     def forward(parts, current):
         nonlocal offset
         x, p = zip(*parts)
-        pos = torch.cat(p, -1) - offset
+        device = prefix[0].device
+        pos = torch.cat([part.to(device) for part in p], -1) - offset
         if mode == "tree_fill" and rebase_limit and int(pos.max()) >= rebase_limit:
             delta = int(pos.min())
             if delta <= 0 or int(pos.max()) - delta >= rebase_limit:
@@ -106,8 +110,20 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *
                 rotate_keys(current, lm.rotary_emb, delta)
             offset += delta
             pos = pos - delta
-        return lm(inputs_embeds=torch.cat(x, 1), position_ids=pos,
+        return lm(inputs_embeds=torch.cat([part.to(device) for part in x], 1), position_ids=pos,
                   past_key_values=current, use_cache=True)
+
+    querying = False
+
+    def query(index, phase):
+        nonlocal querying
+        if stream_query is None:
+            return
+        querying = True
+        try:
+            stream_query(index, phase, cache, forward)
+        finally:
+            querying = False
 
     def finish(results, answer, started):
         elapsed = time.perf_counter() - started
@@ -119,7 +135,7 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *
 
     # For question-time recomputation, include the entire retained window
     # inside the timed request. Visual embeddings are shared by all modes.
-    if question_only and mode == "recompute":
+    if question_only and mode == "recompute" and stream_query is None:
         if probe[0].is_cuda:
             torch.cuda.synchronize()
         start = time.perf_counter()
@@ -147,6 +163,7 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *
                 profile.begin_frame(i)
             if mode == "recompute":
                 cache = None
+                query(i, "before")
                 out = forward([prefix, *blocks[max(0,i-window+1):i+1]], None)
             else:
                 if i >= window:
@@ -180,6 +197,7 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *
                         cache.layers[idx].recurrent_states[0].copy_(state)
                     if profile is not None and stores:
                         profile.end("reconstruct")
+                query(i, "before")
                 out = forward([block], cache)
                 if mode == "tree_fill":
                     owners.extend([i] * block[0].size(1))
@@ -202,6 +220,9 @@ def run_mode(lm, head, prefix, blocks, probe, window, mode, rebase_limit=None, *
                 profile.end_frame()
                 if i == len(blocks) - 1:
                     profile.snapshot(cache, stores)
+            query(i, "after")
+        if stream_query is not None:
+            return
         for mod, name, fn in originals:
             setattr(mod, name, fn)
         originals.clear()

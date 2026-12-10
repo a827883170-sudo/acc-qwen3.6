@@ -194,3 +194,27 @@ bash scripts/run_window_sweep.sh
 默认使用 GPU 6、当前服务器数据/权重目录，固定种子 7，从提问时间超过 128 秒的题中抽 10 个不同视频，每个视频一题。三个窗口使用完全相同的题号、提问时刻、1 FPS、224×224 视觉输入，实际帧数必须大于 128。每个窗口依次完成五种策略，每个窗口首个未完成样本先对各模式预热至首次淘汰；正式测量轮换模式顺序。此样本集专门测长上下文，和旧的未筛选样本集分开报告。可设置 CUDA_VISIBLE_DEVICES、N_VIDEOS、SEED、MODEL_DIR、DATASET_DIR、RESULT_DIR。更换配置时指定新的 RESULT_DIR。
 
 结果默认位于 results/window-sweep，包含输入清单、日志、每题原始预测/分数、观测帧数、完成淘汰后的逐帧耗时、每窗口汇总，以及最终 comparison.csv。原命令重启可复用配置一致且已完成的题目；正在运行的那题从头计算。表中准确率按题统计，摄入 P50/P95 按发生淘汰的帧统计，查询 P50/P95 按问题统计。摄入与查询计时覆盖语言模型和缓存处理，视频解码与视觉编码单独记录。重算组在查询时重算保留窗口，逐帧摄入列留空。峰值显存取各题推理期间 PyTorch 活跃分配的最大值，包含模型和已编码的输入；摘要和 KV 列是提问前的常驻存储。该离线实验不含实时到达、排队和网络传输。
+
+### StreamingBench 全量双帧 block 实验
+
+本入口使用发布的五个主 CSV，共 900 个视频、4,500 题，并另报 `Proactive_Output_50.csv` 的 50 条标注。主集与 50 题版本分别计分。数据准备固定到 Hugging Face revision `48872fa707124474ce4c5172ddc58efb8bc88058`。若服务器只有此前实验的实时视觉子集，先补齐缺失文件。全套 ZIP 合计约 189 GiB，准备程序逐包解压，保留已有视频，优先使用数据根目录已有的同名 ZIP。
+
+```bash
+python -m repro.prepare_stream "${DATASET_DIR:-/home/huangboran/jiasu/StreamingBench}"
+bash scripts/run_full_stream.sh --preflight
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_full_stream.sh
+```
+
+脚本沿用原模型和数据目录，支持 `MODEL_DIR`、`DATASET_DIR`、`RESULT_DIR`。默认依次评估 128、64、4 帧。两帧组成一个叶节点，小窗口取 4 帧以便整块淘汰。只测 128 帧时可传 `--windows 128`。同一命令可续跑，每个窗口在 `results/full-stream-pairs/w*/report.json` 汇总。普通题按视频、主动输出按指令保存检查点。
+
+每秒采一帧，沿用 224×224 的视觉预处理。每个 block 拼接两帧的 embedding 和各自的原始位置，再做一次模型前向和摘要。题目落在 block 第一帧时，先按块淘汰，再从保留的状态分支读取该帧；流末端允许单帧尾块。窗口已满时，奇数秒提问可见 W−1 帧，偶数秒可见 W 帧。所有对照共享这一规则。视觉特征先离线生成并保存在主存，回放时按需送入 GPU，查询分支的 GDN、卷积和 KV 状态与视频主流隔离。
+
+- `recompute` 在提问时重算可见窗口。`recompute_each_block` 在每个 block 到达时重算窗口，两者都保留为调度对照。
+- `carry` 淘汰过期 KV，继续更新 GDN state。`scan` 从固定前缀逐块重建，`tree` 使用区间摘要重建。
+- 四选一题使用首 token 的 A/B/C/D 候选分，保存逐题预测和相对 `recompute` 的全词表 KL。顺序问答使用官方协议的历史标注答案。Omni-Source 的 1,000 题均使用仅视觉输入。
+- 主动输出从指令后第一秒起逐秒比较 yes/no，到首次 yes 或标注触发时刻后 4 秒停止。触发后用原始指令贪心解码最多 32 token。报告触发误差在 1、2、3、4 秒内的比例、漏触发数及输出文本匹配。触发时间按视频时间计，查询耗时按实际运行时间计。
+- `query_ms` 包含分支复制或窗口重算，到得到首 token logits 为止。`eviction_block_ms` 是满窗后每次 block 接入的 P50/P95，单位为毫秒/块。首次淘汰及之后每 32 次淘汰采样一次维护阶段耗时。
+- 普通题按全部标注时刻提问，并以同一视频终点单独回放一次，只问最后一题。`replay_seconds` 与 `one_last_query_replay_seconds` 可比较两种提问频率。`vision_and_replay_seconds` 把共享预处理耗时加回每个模式的实际回放耗时。这些时间衡量单流计算开销，未模拟排队、并发或实时帧到达的等待。
+- 准确率按数据集和过期程度给出配对差异，95% 区间按视频重采样。主动输出与选择题分别报告。不同触发时刻会改变主动输出实际处理的帧数，比较流速时优先使用固定终点的选择题结果。
+
+[数据卡与六份 CSV](https://huggingface.co/datasets/mjuicem/StreamingBench/tree/48872fa707124474ce4c5172ddc58efb8bc88058/StreamingBench) · [官方评测实现](https://github.com/THUNLP-MT/StreamingBench/tree/main/src/benchmark)
