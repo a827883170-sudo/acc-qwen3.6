@@ -237,3 +237,34 @@ CUDA_VISIBLE_DEVICES=5 bash scripts/run_deltas.sh capacity --budget 8192 --outpu
 QA 每视频保存检查点；同一结果目录同时只运行一个进程。report.json 给出全部题、淘汰前后及 Counting 的准确率、视频聚类配对区间、时延和显存。QA 时间基于预编码输入，模式顺序按视频轮换。设置 `--videos 5 --out results/deltas-smoke` 可试跑前五个视频。旧的按帧预算的 carry 实验与这里按 token 预算的 recent 对照分别比较。
 
 容量测试共享一份模型权重，为每路分配独立且已满的 GDN 和 KV 缓存。单 GPU 单线程轮转，使用相同预处理图像构造受控负载，每路每轮实际执行两次视觉编码、一块语言模型接入及淘汰；每路默认每四块触发一次短问题并算到首 token logits。按同步到达和实测服务耗时计算虚拟到达队列。默认测 12 轮、1 FPS、查询 P95 上限 2 秒；实时通过要求每路完成时间均在下个块到达前且查询 P95 达标。排除视频解码、网络、文本续写与动态批处理。逐策略倍增再二分搜索，JSONL 记录各探测点、OOM、显存与延迟。max_tested_fit 是通过完整测量的最大已测显存容量，max_tested_realtime 是满足该负载期限的最大已测路数；搜索假定容量随负载单调，时延有抖动，临界值可增加轮数复测。达到 `--max-streams` 时结果为下界。应在独占空闲卡上执行，严禁与正在计时的 QA 在同一卡同时跑。
+
+### DeltaS 事件记忆与单卡并发
+
+`event-qa` 在同一条 DeltaS 视频轨迹上对每道题做配对实验。视频流采用 1 FPS、224×224、两帧一个 block、默认每个全注意力层保留 8,192 个历史 token。事件划分和检索是本项目的扩展。原有 `qa` 与 `capacity` 仍可运行。
+
+1. **归档。** DeltaS 依据 GDN 状态变化选择常驻 token。每次淘汰前，将所有全注意力层对应的 K 和 V 用原 dtype 复制到 CPU，按绝对 token 序号建立索引。一个 block 可以部分常驻。整个已处理视频的 KV 分布在显存和内存两处，每路都有独立的 GDN、KV 和事件索引。
+2. **事件。** 取第一个全注意力层 RoPE 前的归一化 K，对 block 内 token 求均值，展开各 KV 头并做 L2 归一化。相邻 block 与当前事件向量和的余弦相似度达到阈值时合并。默认阈值 0.85，每个事件最多 4 个 block。事件只使用提问时已到达的帧。
+3. **换入。** 先在常驻 KV 的独立分支上运行提问。用同层 RoPE 前的 Q 提取题干表示，沿题干 token 和共享一个 KV 头的 query heads 求均值。按与事件向量的余弦相似度排序，选择最多 3 个有缺失 KV、且能完整装入的事件。保护原有 sink 和近期区，命中事件中常驻的片段直接复用，剩余位置按原 DeltaS 优先级填充。只传输所选事件缺失的 KV，按绝对 token 序号排好再回答。历史 K 保留原始多模态 RoPE 相位。问答结束后丢弃分支，视频主流继续按 DeltaS 接入。CPU 保存的是这些 token 当时实际生成的 KV，历史 GDN 继续采用 carry。
+4. **评估。** 输出原 DeltaS 和事件换入两组首 token 选项 logits。事件查询计时包含首次提问、检索、CPU→GPU 传输和发生换入时的第二次问答。奇数帧的共用分支接入计入两组。两组共享包含归档的视频接入开销，分别计量查询。整体吞吐包含解码、视觉编码、视频接入、两组作答和写检查点。首 token 计时使用已经编码的问题输入。检索分数是未经训练的启发式，准确率收益需要用配对结果验证。
+
+在项目环境中选择一张空闲的 3090。可先缩小预算检查两路视频确实触发换入。
+
+```bash
+CUDA_VISIBLE_DEVICES=5 bash scripts/run_deltas.sh event-qa \
+  --videos 4 --budget 1024 --recent 128 --topk 2 --batch 2 --out results/event-smoke
+```
+
+然后用目标设置测并发，再按实测速率运行实时视觉理解全量 QA（500 个视频，2,500 道标注题）。
+容量脚本默认从 1 路试到最多 16 路。这里用每路至少 256 帧的预热历史和 12 轮测量。可用 `--history-blocks` 匹配实际归档时长、`--max-streams` 扩大搜索、`--archive-gib` 设置 **CPU 归档张量** 总预算，各命令使用相同的归档设置。
+
+```bash
+CUDA_VISIBLE_DEVICES=5 bash scripts/run_deltas.sh event-capacity \
+  --budget 8192 --history-blocks 128 --rounds 12 --max-streams 16 --out results/event-capacity
+CUDA_VISIBLE_DEVICES=5 bash scripts/run_deltas.sh event-qa \
+  --budget 8192 --capacity-report results/event-capacity/capacity.json --out results/event-8k
+```
+
+- **并发实现。** 一份模型权重，视频接入的语言模型前向有实际 batch 维。每行独立计算 DeltaS 分数、选取不同 KV。相近时长的视频同批，结束的行移出，奇数帧提问使用该行的独立分支。当前视觉编码和不同问题的问答逐个执行。QA 遇到 CUDA OOM 或预计超出 CPU 归档预算会拆小批次，并复用已落盘的视频。单路仍超限会报错。单卡容量由显存、主存和延迟预算共同决定。
+- **容量报告。** `capacity.json` 的 `max_tested_fit` 是该归档时长、主存上限下成功运行的最大已测路数，达到搜索上限时只能作为下界。`max_tested_realtime` 另要求同步到达的两帧块全部在下个块到达前完成，且同轮突发提问的到达至 logits 的 P95 达标（默认每 4 块同时提问一次、1 FPS、2 秒期限）。`recommended_offline_batch` 选择有效测点中总帧吞吐最高的批量，`throughput_vs_batch1` 给出相对单路的实测速率。该探针使用固定图像、真实视觉前向、短问题、已满 KV 和真实换入。探针耗时排除网络和视频解码，QA 耗时包含本地视频解码。临界点可延长测量复核。
+- **内存和时间。** 当前 4B 配置每个历史 token 的全层 BF16 KV 约 32 KiB，8,192 个常驻 token 约 256 MiB/路。此外还需 GDN、模型、激活、KV 临时副本和 CUDA 工作区。超出热预算后，每多保留一小时采样视频，CPU 归档张量约增加 7.25 GiB/路（66 token/帧，1 FPS）。默认 `--archive-gib 8` 只约束归档张量，主机还需要空间存放预编码帧、事件索引和解码临时数据。长视频可以用较小批次，或在主存充足时增加预算。
+- **结果。** 每个视频保留检查点和媒体排除记录，每道题有检索事件编号、原始 token 范围（左闭右开）、相似度、补回 token 数、传输字节和原始选项 logits。`report.json` 分别汇总全体、淘汰后、实际换入的题，报告准确率、独赢题数、按视频聚类的配对置信区间和查询时延。比较真实测试效率可用相同 `--videos` 在新目录分别跑 `--batch 1` 和容量推荐批量，对比 `last_measured_run.sampled_frames_per_s`。从空目录开始可保证计时覆盖同一组视频。

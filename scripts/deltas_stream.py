@@ -148,6 +148,7 @@ def compatible_manifest(saved, current):
     versions = (
         current["code"],
         PRE_FIX_CODE,
+        "455a20ba537a2ae87bec1b789a85f21430ec73f00d782b7e464959781ff2307c",
         "830b3827ef21bf894d2d19398e86cd3bd0fa349c5de7a5f24bfe53a72176383c",
     )
     return any(saved == {**current, "code": version} for version in versions)
@@ -187,7 +188,7 @@ def media_version(video):
     return [info.st_size, info.st_mtime_ns]
 
 
-def evaluate(model, tok, processor, items, a, rotation=0):
+def decode_session(model, tok, processor, items, a):
     video = items[0]["video"]
     end = max(r["at"] for r in items)
 
@@ -235,12 +236,18 @@ def evaluate(model, tok, processor, items, a, rotation=0):
         )
         items = [r for r in items if r["at"] <= cutoff]
         if not items:
-            return dict(
-                records=[], performance={}, excluded=excluded, media_version=media_version(video)
-            )
+            return None, [], items, excluded
         prefix, frames, _ = decode(cutoff)
         if len(frames) != cutoff:
             raise RuntimeError(f"Decoder results changed for verified prefix {video}")
+    return prefix, frames, items, excluded
+
+
+def evaluate(model, tok, processor, items, a, rotation=0):
+    video = items[0]["video"]
+    prefix, frames, items, excluded = decode_session(model, tok, processor, items, a)
+    if not items:
+        return dict(records=[], performance={}, excluded=excluded, media_version=media_version(video))
     blocks = pair_frames(frames)
     ids = letter_ids(tok)
     probes = defaultdict(list)
