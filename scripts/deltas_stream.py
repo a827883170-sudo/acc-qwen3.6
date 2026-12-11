@@ -6,6 +6,7 @@ import hashlib
 import json
 import random
 import statistics
+import subprocess
 import sys
 import time
 from collections import defaultdict
@@ -139,26 +140,107 @@ PRE_FIX_CODE = "af8bdabf710374b50c65f78251db277e47e39be27e265a35dab8722367c8f1c5
 
 
 def effective_items(items):
-    return [
-        dict(r, at=24) if r["id"] == TIMESTAMP_ID and r["at"] == 1440 else r
-        for r in items
-    ]
+    return [dict(r, at=24) if r["id"] == TIMESTAMP_ID and r["at"] == 1440 else r for r in items]
 
 
 def compatible_manifest(saved, current):
     # The only scoring change in this migration is the verified timestamp.
-    return saved == current or saved == {**current, "code": PRE_FIX_CODE}
+    versions = (
+        current["code"],
+        PRE_FIX_CODE,
+        "830b3827ef21bf894d2d19398e86cd3bd0fa349c5de7a5f24bfe53a72176383c",
+    )
+    return any(saved == {**current, "code": version} for version in versions)
+
+
+def clean_prefix(video, cutoff):
+    command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-xerror",
+        "-t",
+        str(cutoff),
+        "-i",
+        video,
+        "-map",
+        "0:v:0",
+        "-an",
+        "-vf",
+        "fps=1,scale=224:224",
+        "-frames:v",
+        str(cutoff),
+        "-progress",
+        "pipe:1",
+        "-nostats",
+        "-f",
+        "null",
+        "-",
+    ]
+    result = subprocess.run(command, capture_output=True, text=True)
+    counts = [int(x.split("=")[1]) for x in result.stdout.splitlines() if x.startswith("frame=")]
+    return result.returncode == 0 and not result.stderr.strip() and counts and counts[-1] == cutoff
+
+
+def media_version(video):
+    info = Path(video).stat()
+    return [info.st_size, info.st_mtime_ns]
 
 
 def evaluate(model, tok, processor, items, a, rotation=0):
     video = items[0]["video"]
     end = max(r["at"] for r in items)
-    inputs = SimpleNamespace(video=video, model=a.model, blocks=end, question="")
-    prefix, frames, _ = video_blocks(
-        model, inputs, tokenizer=tok, processor=processor, cutoff=end, cpu_frames=True
-    )
-    if len(frames) != end:
-        raise ValueError(f"{video}: expected {end} frames, got {len(frames)}")
+
+    def decode(n):
+        inputs = SimpleNamespace(video=video, model=a.model, blocks=n, question="")
+        return video_blocks(model, inputs, tokenizer=tok, processor=processor, cutoff=n, cpu_frames=True)
+
+    excluded = []
+    try:
+        prefix, frames, _ = decode(end)
+        failure = None if len(frames) == end else f"requested {end} samples; decoded {len(frames)}"
+    except subprocess.CalledProcessError as exc:
+        if exc.cmd[0] != "ffmpeg":
+            raise
+        failure = f"ffmpeg exited {exc.returncode} at requested cutoff {end}"
+    except ValueError as exc:
+        if not str(exc).startswith("No frames available before query:"):
+            raise
+        failure = str(exc)
+    if failure:
+        # A returned frame count alone cannot prove that a damaged stream has a clean prefix.
+        cutoff = next(
+            (
+                t
+                for t in sorted({r["at"] for r in items}, reverse=True)
+                if t < end and clean_prefix(video, t)
+            ),
+            0,
+        )
+        excluded = [
+            dict(
+                question_id=r["id"],
+                at=r["at"],
+                video=video,
+                reason=failure,
+                verified_prefix_seconds=cutoff,
+            )
+            for r in items
+            if r["at"] > cutoff
+        ]
+        print(
+            f"Media coverage {video}: {failure}; verified through {cutoff}s; "
+            f"excluded {len(excluded)}/{len(items)} questions",
+            flush=True,
+        )
+        items = [r for r in items if r["at"] <= cutoff]
+        if not items:
+            return dict(
+                records=[], performance={}, excluded=excluded, media_version=media_version(video)
+            )
+        prefix, frames, _ = decode(cutoff)
+        if len(frames) != cutoff:
+            raise RuntimeError(f"Decoder results changed for verified prefix {video}")
     blocks = pair_frames(frames)
     ids = letter_ids(tok)
     probes = defaultdict(list)
@@ -212,7 +294,12 @@ def evaluate(model, tok, processor, items, a, rotation=0):
             record_answers(stream, t, probes, records, policy, ids)
         perf[policy] = dict(eviction_block_ms=times, peak_bytes=torch.cuda.max_memory_allocated())
         del stream
-    return dict(records=list(records.values()), performance=perf)
+    return dict(
+        records=list(records.values()),
+        performance=perf,
+        excluded=excluded,
+        media_version=media_version(video),
+    )
 
 
 def record_answers(stream, t, probes, records, policy, ids, branch_ms=0.0):
@@ -284,13 +371,28 @@ def main():
         items = effective_items(items)
         cached = json.loads(dest.read_text()) if dest.exists() else None
         expected = [(r["id"], r["at"]) for r in items]
-        if cached is None or [(r["question_id"], r["at"]) for r in cached["records"]] != expected:
+        completed = [] if cached is None else cached["records"] + cached.get("excluded", [])
+        retry_media = (
+            cached
+            and cached.get("excluded")
+            and cached.get("media_version") != media_version(items[0]["video"])
+        )
+        if sorted((r["question_id"], r["at"]) for r in completed) != sorted(expected) or retry_media:
             print(i + 1, len(groups), items[0]["video"], flush=True)
             cached = evaluate(model, tok, processor, items, a, i % len(POLICIES))
             save(dest, cached)
         sessions.append(cached)
     rows = [r for s in sessions for r in s["records"]]
-    report = {}
+    excluded = [r for s in sessions for r in s.get("excluded", [])]
+    report = {
+        "coverage": dict(
+            expected_questions=sum(map(len, groups)),
+            scored_questions=len(rows),
+            excluded_questions=len(excluded),
+            excluded=excluded,
+        )
+    }
+    sessions = [s for s in sessions if s["records"]]
     for name, subset in (
         ("all", rows),
         ("after_eviction", [r for r in rows if r["expired"]]),
@@ -307,7 +409,7 @@ def main():
                 paired={m: compare(subset, m, "deltas", 7) for m in POLICIES[:-1]},
             )
     report["performance"] = {}
-    for m in POLICIES:
+    for m in POLICIES if rows else ():
         stamps = [t for s in sessions for t in s["performance"][m]["eviction_block_ms"]]
         report["performance"][m] = dict(
             ingest_ms=stats(stamps) if stamps else None,

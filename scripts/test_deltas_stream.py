@@ -52,5 +52,42 @@ class RetentionTests(unittest.TestCase):
             torch.testing.assert_close(s.answer(part(14)), initial)
 
 
+class MediaRecoveryTests(unittest.TestCase):
+    def test_evaluate_excludes_only_unverified_questions(self):
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        import tempfile
+        import deltas_stream as runner
+
+        with tempfile.NamedTemporaryFile() as f, ExitStack() as stack:
+            rows = [
+                dict(id=str(t), at=t, video=f.name, prompt="?", answer="A", task="QA") for t in (1, 3, 9)
+            ]
+            ids = torch.tensor([[1, 2]])
+            part = (torch.zeros(1, 2, 8), positions(ids, 0))
+            decoder = stack.enter_context(
+                patch.object(
+                    runner,
+                    "video_blocks",
+                    side_effect=[(part, [part] * 5, part), (part, [part] * 3, part)],
+                )
+            )
+            stack.enter_context(patch.object(runner, "clean_prefix", side_effect=lambda v, t: t <= 3))
+            stream = stack.enter_context(patch.object(runner, "Stream"))
+            stream.return_value.answer.return_value = torch.tensor([1.0, 0.0, 0.0, 0.0])
+            stream.return_value.fork.return_value = stream.return_value
+            stream.return_value.evictions = 0
+            stack.enter_context(patch.object(runner, "letter_ids", return_value=[0, 1, 2, 3]))
+            for fn in ("reset_peak_memory_stats", "synchronize", "max_memory_allocated"):
+                stack.enter_context(patch.object(torch.cuda, fn, return_value=0))
+            model = SimpleNamespace(device="cpu", get_input_embeddings=lambda: lambda ids: part[0])
+            tok = SimpleNamespace(encode=lambda *a, **kw: ids)
+            result = runner.evaluate(model, tok, None, rows, SimpleNamespace(model="tiny", budget=10))
+            self.assertEqual([c.kwargs["cutoff"] for c in decoder.call_args_list], [9, 3])
+            self.assertEqual([r["at"] for r in result["excluded"]], [9])
+            self.assertEqual([r["at"] for r in result["records"]], [1, 3])
+            self.assertTrue(all(set(r["modes"]) == set(runner.POLICIES) for r in result["records"]))
+
+
 if __name__ == "__main__":
     unittest.main()
