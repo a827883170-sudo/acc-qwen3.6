@@ -132,6 +132,24 @@ def load(path):
     )
 
 
+# Official questions_real.json (89299232c4cc1cc3721951173c5f107b48cf6877)
+# records 00:24 (MM:SS) for the same sample_242 video and teddy-bear question.
+TIMESTAMP_ID = "Real-Time Visual Understanding_sample_242_1"
+PRE_FIX_CODE = "af8bdabf710374b50c65f78251db277e47e39be27e265a35dab8722367c8f1c5"
+
+
+def effective_items(items):
+    return [
+        dict(r, at=24) if r["id"] == TIMESTAMP_ID and r["at"] == 1440 else r
+        for r in items
+    ]
+
+
+def compatible_manifest(saved, current):
+    # The only scoring change in this migration is the verified timestamp.
+    return saved == current or saved == {**current, "code": PRE_FIX_CODE}
+
+
 def evaluate(model, tok, processor, items, a, rotation=0):
     video = items[0]["video"]
     end = max(r["at"] for r in items)
@@ -256,17 +274,21 @@ def main():
     )
     config = json.loads(json.dumps(config, default=str))
     manifest = a.out / "manifest.json"
-    if manifest.exists() and json.loads(manifest.read_text()) != config:
+    if manifest.exists() and not compatible_manifest(json.loads(manifest.read_text()), config):
         p.error("Changed configuration; use a separate --out")
     save(manifest, config)
     model, tok, processor = load(a.model)
     sessions = []
     for i, items in enumerate(groups):
         dest = a.out / f"{i:04d}.json"
-        if not dest.exists():
+        items = effective_items(items)
+        cached = json.loads(dest.read_text()) if dest.exists() else None
+        expected = [(r["id"], r["at"]) for r in items]
+        if cached is None or [(r["question_id"], r["at"]) for r in cached["records"]] != expected:
             print(i + 1, len(groups), items[0]["video"], flush=True)
-            save(dest, evaluate(model, tok, processor, items, a, i % len(POLICIES)))
-        sessions.append(json.loads(dest.read_text()))
+            cached = evaluate(model, tok, processor, items, a, i % len(POLICIES))
+            save(dest, cached)
+        sessions.append(cached)
     rows = [r for s in sessions for r in s["records"]]
     report = {}
     for name, subset in (
