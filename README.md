@@ -287,6 +287,62 @@ bash scripts/run_history.sh
 
 报告的 Δ 为后者减前者的准确率百分点差，区间按视频聚类配对重采样。各分组区间未经多重检验校正。窗口上限限定了可检索范围，CPU KV 只保留该范围及页边界。缩小 `--short` 时需给 `--topk` 个两帧块与至少一帧近期信息留出空间。
 
+### OVO-S-Bench L2 的 DeltaS 换入实验（本轮推荐）
+
+本轮检验同一道题上，扩大 GPU KV 容量是否会增加历史换入的准确率收益。使用 [ModelScope 发布版](https://modelscope.cn/datasets/JoeLeelyf/OVO-S-Bench) L2 中证据结束距提问严格超过 90 秒的全部 77 题。36 个视频约 19.85 GiB，原有 57 个视频中的对应文件可直接复用。只做本轮实验时无需另下其余视频。
+
+```bash
+conda activate qwen35-tf-fla
+python -m pip install pyarrow
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_ovos.sh study
+```
+
+默认按需下载、校验并运行。使用本地 Qwen3.5-4B、GPU 6，路径可通过 `OVOS_DIR` 和 `MODEL_DIR` 覆盖。视频每秒取一帧，画幅 576×320，每帧 182 token，两个连续帧一个块。默认结果目录为 `results/ovos-deltas`。
+
+```bash
+# 仅查看题量、视频空间和采样量
+bash scripts/run_ovos.sh study plan
+# 可选试跑，单独保存结果
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_ovos.sh study --videos 1 --out results/ovos-deltas-smoke
+# 已经下载过数据时，可离线校验并运行
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_ovos.sh study run
+# 运行中查看已落盘结果
+bash scripts/run_ovos.sh study report
+# 完成后可直接复制
+cat results/ovos-deltas/report.txt
+```
+
+也可分步执行 `study download` 和 `study check`。一个视频只解码、编码一次，依次计算 W90、W11、W44，每个视频的每个窗口独立保存。重复同一命令会跳过已完成的窗口。中途汇报会显示各窗口已完成题数。模型、代码、题集或种子变化时请用新目录。原有 `bash scripts/run_ovos.sh run` 保留上轮的 154 题协议。
+
+#### 实验设计
+
+| 实验 | 处理 | 主要比较 |
+|---|---|---|
+| A 同题窗口 | 2,048 / 8,192 / 16,384 token 对应 11 / 44 / 90 帧的容量，固定 K=3 | 七组准确率、证据覆盖、换入量与查询 P50/P95 |
+| B 换入量 | 90 帧容量下 K=0、1、3、6、12 | K=0 复用 DeltaS，其他 K 取同一次题干排序的前 K 块 |
+| C 记忆距离 | 90 帧容量下按证据结束距提问分为 (90,300]、(300,600]、超过 600 秒 | 分别 34、19、24 题，组内比较 DeltaS 和 DeltaS + Event |
+
+窗口表示**常驻 KV 容量**。Recent 保留连续最近帧，DeltaS 可跨越更早的时段。同一窗口内两条轨迹均预留用户前缀，剩余预算向下取整为完整帧容量。三档实际视频 KV 分别为 2,002、8,008、16,380 token。提问使用独立副本，主流只接收已到达的视频。奇数秒问题单独接入最后一帧，避免读取后一帧。每题只在实际有效选项中比较首 token logits。
+
+| 方法 | 实验含义 |
+|---|---|
+| Recent | 保留最近的连续 KV，GDN 持续更新 |
+| DeltaS | 沿用项目中各层 GDN 相对状态变化量的平均分及四个时间桶，保护最近 5 帧，逐 token 选择其余常驻 KV |
+| Recent + Event | 题干 Q 与整块历史 K 的 RoPE 前余弦相似度排序，换回完全驱逐的块 |
+| DeltaS + Random | 在 DeltaS 的可补回块中按题目固定种子等概率无放回抽样 |
+| DeltaS + Event | 用同一检索算法对 DeltaS 已部分或完全驱逐的块排序 |
+| DeltaS + Oracle | 从可以补回标注证据的块中均匀选取，不足 K 个按检索排名补齐 |
+| Oracle Reset | 从标注区间均匀选取最多 3 个两帧块，按容量补上最新完整帧，从前缀重算所有状态 |
+
+窗口消融期间固定保护最近 5 帧，这给最小的 11 帧窗口留出 6 帧换入空间。检索遍及提问前已有的全部完整两帧块，换入时保护前缀、最近 5 帧和选中的块。Recent 按时间、DeltaS 按优先级填充其余位置。旧 K 保留原始 RoPE 相位，所有 KV 按绝对序号恢复，GDN 沿用各自主流的状态。部分常驻块只从 CPU 补回缺失行，因此各方法的 K 相同，实际传输量可能不同。Oracle Reset 使用完整帧，其输入和状态都可能与 DeltaS + Oracle 不同。只有标注对照用证据时间选取画面。
+
+#### 报告解读
+
+- **主指标**为 W90 中 `DeltaS + Event` 相对 `DeltaS` 的配对准确率差。报告末尾计算这个差值在 90 帧与 11、44 帧之间的变化。正值表示大窗口下换入的净收益更高。逐题配对，以视频为单位联合重采样 2,000 次得到 95% 区间。区间跨零时结论仍有不确定性，分组和多档 K 比较仅用于探索。
+- **证据覆盖**按每题常驻的标注区间 token 数除以区间总 token 数再取平均。`新命中` 统计至少补回一个标注 token 的题占比，`证据移出` 统计换入时移走的标注 token 占区间总量的平均比例。两者可能同时发生。含帧边界 token 的区间重叠无法保证模型看到了具体细节。报告同时给出 DeltaS 换入前证据全无、部分、完整的题量。
+- **时延**从预编码视频状态开始，统计至选项 logits。换入组包括首次问答、候选筛选、相应的排序或抽样、恢复 KV 和再次问答。共享步骤计入每个对应方法。各方法在同一 GPU 顺序执行，查询时间不含视频编码、视频接入和请求排队。GPU 峰值是每个窗口回放全部方法时的最大分配量。两条轨迹先后执行，CPU 归档按单条轨迹的 KV 张量统计，另需视觉特征和索引内存。
+- **输出**包括逐视频检查点 `w90/`、`w11/`、`w44/`，最终的 `report.txt` 和详细的 `report.json`。逐题保留换入块编号、实际换入 token 和字节数、证据增减量、预测及 logits。
+
 ### OVO-S-Bench L2 长时视觉证据实验
 
 [作者项目](https://github.com/InternLM/OVO-S-Bench) · [论文](https://arxiv.org/abs/2606.03890) · [ModelScope 数据](https://modelscope.cn/datasets/JoeLeelyf/OVO-S-Bench)

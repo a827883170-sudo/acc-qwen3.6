@@ -94,9 +94,21 @@ def run(args, groups):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    study = sys.argv[1:2] == ["study"]
+    p = argparse.ArgumentParser(
+        prog="bash scripts/run_ovos.sh study" if study else "bash scripts/run_ovos.sh",
+        description="Fixed DeltaS study, gap > 90s. Defaults to download + run."
+        if study
+        else __doc__,
+        epilog=None
+        if study
+        else "For the DeltaS study use bash scripts/run_ovos.sh study --help",
+    )
     p.add_argument(
-        "action", choices=("plan", "download", "check", "run", "report", "all")
+        "action",
+        choices=("plan", "download", "check", "run", "report", "all"),
+        nargs="?" if study else None,
+        default="all",
     )
     p.add_argument(
         "--dataset",
@@ -107,38 +119,62 @@ def main():
         "--model",
         default=os.getenv("MODEL_DIR", "/home/huangboran/HERMES/models/Qwen3.5-4B"),
     )
-    p.add_argument("--out", type=Path, default=Path("results/ovos-l2"))
     p.add_argument(
-        "--min-gap",
-        type=int,
-        default=11,
-        help="Strict lower bound on query minus evidence end (seconds)",
+        "--out",
+        type=Path,
+        default=Path("results/ovos-deltas" if study else "results/ovos-l2"),
     )
     p.add_argument(
         "--videos", type=int, help="Take the smallest N source files for a smoke test"
     )
-    p.add_argument("--topk", type=int, default=3)
-    p.add_argument(
-        "--low-ram",
-        action="store_true",
-        help="Two decoder passes, keeping only requested KV pages",
-    )
+    if study:
+        p.set_defaults(min_gap=90, topk=3)
+    else:
+        p.add_argument(
+            "--min-gap",
+            type=int,
+            default=11,
+            help="Strict lower bound on query minus evidence end (seconds)",
+        )
+        p.add_argument("--topk", type=int, default=3)
+        p.add_argument(
+            "--low-ram",
+            action="store_true",
+            help="Two decoder passes, keeping only requested KV pages",
+        )
     p.add_argument("--seed", type=int, default=7)
-    args = p.parse_args()
+    args = p.parse_args(sys.argv[2:] if study else sys.argv[1:])
     if args.action == "report":
-        from ovos_report import report
+        if study:
+            from ovos_study_report import report
+        else:
+            from ovos_report import report
 
         report(args.out)
         return
     if args.min_gap < 11 or not 1 <= args.topk <= 5:
         p.error("--min-gap must be >=11 and --topk must be in 1..5")
     groups = prepare(args)
+    if study:
+        from ovos_study_report import BINS
+
+        counts = [sum(a < r["gap"] <= b for g in groups for r in g) for a, b in BINS]
+        print(
+            f"Study W=90/11/44 TopK=3, W90 K=0/1/3/6/12, gap bins={counts}", flush=True
+        )
+        if args.videos is None and (len(groups) != 36 or counts != [34, 19, 24]):
+            raise ValueError("Unexpected OVO-S fixed cohort")
     if args.action not in ("run", "all"):
         return
     args.out.mkdir(parents=True, exist_ok=True)
     with (args.out / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run(args, groups)
+        if study:
+            from ovos_study import run_study
+
+            run_study(args, groups)
+        else:
+            run(args, groups)
 
 
 if __name__ == "__main__":
