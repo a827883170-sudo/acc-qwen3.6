@@ -1,3 +1,7 @@
+### [流式视频的长期记忆 · 实验报告（2026-12-16）](reports/streaming-memory-2026-12-16.html)
+
+汇总 Qwen3.5-4B 在单张 RTX 3090 上的 Spool、DeltaS 与历史 KV 换入实验。下载 HTML 后用浏览器打开，可切换 OVO-S 的 11、44、90 帧窗口，导出七种方法的对照数据，也可查看 StreamingBench 结果和复现命令。
+
 ## 1. 服务器环境（实测）
 
 | 项 | 值 |

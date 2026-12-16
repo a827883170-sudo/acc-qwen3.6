@@ -1,0 +1,1325 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>流式视频的长期记忆 · Qwen3.5-4B 实验报告</title>
+<meta name="description" content="单张 RTX 3090 上的 Spool、DeltaS 与历史 KV 换入实验。比较 OVO-S-Bench 和 StreamingBench 的正确率、证据覆盖率与推理成本。">
+<style>
+:root{--ink:#14243b;--muted:#53647b;--sub:#67778d;--bg:#f4f6f9;--line:#dce3eb;--teal:#007b6e;--violet:#4a5ec5;--amber:#a16112;--night:#12243b;--num:"Inter","Arial","Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;--sans:"Inter","Arial","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+*{box-sizing:border-box}
+html{scroll-padding-top:85px;scroll-behavior:smooth}
+body{margin:0;font:16px/1.72 var(--sans);color:var(--ink);background:var(--bg);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+button,a,summary{touch-action:manipulation}
+button,summary{cursor:pointer}
+button{font:inherit;color:inherit;background:transparent;border:0}
+button:focus-visible,summary:focus-visible,a:focus-visible,.scroll:focus-visible{outline:3px solid #517fd3;outline-offset:3px}
+a{color:var(--violet);text-underline-offset:4px}
+a:hover{text-decoration-thickness:2px}
+h1,h2,h3,h4,p,figure,ul,ol{margin:0}
+h1,h2,h3,h4{line-height:1.34;text-wrap:balance}
+h1{font-size:clamp(2.25rem,3.55vw,3.12rem);letter-spacing:-.03em;font-weight:750}
+h2{font-size:clamp(1.65rem,2.5vw,2rem);letter-spacing:-.018em;margin:12px 0 9px}
+h3{font-size:1.22rem;letter-spacing:-.012em}
+h4{font-size:1.05rem;margin:20px 0 9px}
+p+p{margin-top:10px}
+b,strong{font-weight:700}
+.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+.wrap{max-width:1192px;width:92%;margin-inline:auto}
+.mast{background:#fff;position:sticky;top:0;z-index:20;border-bottom:1px solid var(--line)}
+.mast .wrap,.brand,.links,.tools,.print,.sectiontop,.seg,.eyebrow,.legend,.legend span,.foot,.jump{display:flex;align-items:center}
+.mast .wrap{gap:30px;min-height:66px;justify-content:space-between}
+.brand,.links a{text-decoration:none;white-space:nowrap;color:var(--ink)}
+.brand{gap:10px;font-size:17px;font-weight:750;letter-spacing:.01em}
+.brand svg{width:31px;height:31px}
+.links{gap:clamp(16px,2.5vw,38px);height:66px}
+.links a{display:flex;align-items:center;color:var(--muted);height:100%;font-size:14px;font-weight:550;border-top:3px solid transparent;border-bottom:3px solid transparent}
+.links a:hover,.links a[aria-current]{color:var(--teal);border-bottom-color:var(--teal)}
+.print{gap:7px;border:1px solid #cdd6e1;background:#fff;border-radius:7px;padding:6px 13px;font-size:13px;font-weight:600;white-space:nowrap}
+.print:hover,.csv:hover{background:#eaf4f5}
+.hero{background:radial-gradient(ellipse at 80% 25%,#213b59 0%,transparent 55%),var(--night);color:white;position:relative;isolation:isolate}
+.hero:after{content:"";position:absolute;inset:0;z-index:-1;background-image:linear-gradient(#c8d8fb09 1px,transparent 1px),linear-gradient(90deg,#c8d8fb09 1px, transparent 1px);background-size:32px 32px;mask-image:linear-gradient(90deg,transparent 27%,black)}
+.hero .wrap{display:grid;grid-template-columns:1.06fr 1fr;align-items:center;gap:5%;padding-block:49px 45px}
+.hero .meta{display:flex;align-items:center;flex-wrap:wrap;gap:10px;color:#acbbd0;font-size:13px;font-weight:600;letter-spacing:.055em;margin-bottom:15px}
+.meta span{color:#6ce2ca}
+.hero .lede{color:#d9e3f1;font-size:17px;line-height:1.83;max-width:32em;margin-top:16px}
+.hero .lede b{color:#fff}
+.hero .lede .mint{color:#70edd1}
+.hero .lede .gold{color:#ffd187}
+.hw{margin-top:25px;display:flex;align-items:center;gap:11px;flex-wrap:wrap;font:500 13px/1.6 var(--num);color:#b8c9dd;letter-spacing:.02em}
+.hw i{width:3px;height:3px;background:#7f95af;border-radius:50%}
+.waffle{padding-left:7%;border-left:1px solid #f1f8ff29}
+.waffle figcaption{font-size:14px;font-weight:600;color:#f3f7fc;display:flex;align-items:center;justify-content:space-between;gap:3px}
+.waffle figcaption span{font-size:12px;color:#acbfd4;font-weight:400}
+.wafflebody{display:grid;grid-template-columns:1.25fr 1fr;gap:6%;align-items:center;margin:20px 0 16px}
+.squares{display:grid;grid-template-columns:repeat(11,1fr);gap:5px}
+.squares i{display:block;aspect-ratio:1;border-radius:3px;background:var(--color)}
+.legend77{display:grid;gap:13px}
+.mark{display:flex;align-items:center;gap:8px;color:#e5ecf5;font-size:14px;line-height:1.3}
+.mark b{font-size:20px;margin-left:auto;color:var(--color);font-family:var(--num)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--color);flex:none}
+.waffle small{color:#b8c9dd;font-size:12px;display:block}
+.chapter{padding-top:48px}
+.chapter+.chapter{margin-top:46px;border-top:1px solid #d0d8e2}
+.eyebrow{gap:11px;color:var(--teal);font:650 13px/1.45 var(--sans);letter-spacing:.08em}
+.eyebrow b{font-size:14px;letter-spacing:.04em}
+.eyebrow i{width:26px;display:block;height:1px;background:#7eb5b0}
+.sub{color:var(--muted);font-size:16px;max-width:66em;margin:0 0 22px}
+.panel,details{background:white;border:1px solid var(--line);border-radius:14px;min-width:0}
+.panel{margin:18px 0 0;padding:25px 27px;box-shadow:0 3px 7px #24385003}
+.panel header{margin-bottom:16px}
+.panel p{font-size:15px}
+.panel .note,.note{color:var(--muted);font-size:13px;line-height:1.7}
+.note{margin-top:8px}
+.sectiontop{justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.cols .panel,.cols .box{margin-top:18px}
+.cols .panel{padding:23px 24px}
+.panel .take,.take{font-size:14px;line-height:1.75;margin-top:17px;background:#ecf7f4;padding:13px 16px;border-radius:6px;color:#225750}
+.take b{color:#075b51}
+.tools{gap:10px}
+.seg{gap:3px;padding:4px;border:1px solid var(--line);background:var(--bg);border-radius:10px}
+.seg button{padding:6px 17px;border-radius:7px;font:600 14px/1.5 var(--num);color:#455775}
+.seg button:hover{background:#e1e8f1}
+.seg button[aria-pressed="true"]{background:var(--night);color:#fff;box-shadow:0 1px 4px #12243b22}
+.csv{font-weight:600;font-size:13px;text-decoration:none;display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);padding:5px 10px;border-radius:6px;color:var(--teal)}
+.winpanel+.winpanel{margin-top:24px}
+.winpanel h4{display:flex;align-items:center;flex-wrap:wrap;gap:4px 22px;margin:0 0 12px;color:var(--muted);font-size:13px;font-weight:400}
+.winpanel h4 b{font-size:14px;color:var(--ink)}
+.winpanel h4 strong{color:var(--ink)}
+.winpanel h4 .caption{margin-right:auto}
+.winpanel[hidden]{display:none}
+.js-only{display:none}
+.js .js-only{display:flex}
+.scroll{overflow:auto;scrollbar-width:thin;scrollbar-color:#bac9da #f4f6f9;position:relative;isolation:isolate}
+table{font:14px/1.5 var(--num);border-collapse:separate;border-spacing:0;width:100%;white-space:nowrap;text-align:right;color:#223757}
+td,th{padding:10px 12px;border-bottom:1px solid #e4e9f0}
+thead th{color:var(--muted);font:600 13px/1.45 var(--sans);background:#f2f5f9}
+thead th:first-child{border-radius:7px 0 0 7px}
+thead th:last-child{border-radius:0 7px 7px 0}
+tbody th{text-align:left;font-weight:550}
+tr>:first-child{text-align:left;position:sticky;left:0;z-index:2;background-color:#fff}
+thead tr>:first-child{background-color:#f2f5f9}
+tr:last-child>*{border-bottom:0}
+tr.focusrow>*{color:#00675e;font-weight:700;background:#e9f7f4}
+tbody tr:hover>*{background:#eff4fe}
+.results td,.results th{padding:11px 14px}
+.results th .dot{margin-right:10px}
+.results td:nth-child(2){width:35%}
+.valbar{display:flex;align-items:center;justify-content:flex-end;gap:12px;font-weight:650}
+.bar{background:#e8edf3;border-radius:3px;flex:auto;display:block;height:10px;min-width:92px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:3px}
+.valbar .num{min-width:4.9em;text-align:right}
+details{margin-top:14px}
+summary{list-style:none;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:15px 21px;font-weight:600;font-size:15px}
+summary:hover{color:var(--teal)}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"+";display:grid;place-content:center;border-radius:50%;background:#edf1f6;color:#43617a;width:24px;height:24px;font:400 19px/1 Arial;flex:none}
+details[open]>summary:after{content:"−"}
+.inside{padding:0 21px 18px;color:var(--muted);font-size:14px}
+.inside .scroll{margin:10px 0}
+.inside h4{color:var(--ink);font-size:15px}
+.panel details{border-radius:8px}
+.panel summary{padding:11px 14px;font-size:14px}
+.panel .inside p{font-size:14px}
+.legend{gap:18px;flex-wrap:wrap;color:var(--muted);font-size:13px;margin:8px 0 6px}
+.legend span{gap:7px}
+svg.lineplot{display:block;width:100%;height:auto;font:13px var(--num);max-height:264px;overflow:visible}
+.point{font-weight:bold}
+.forest{display:grid;grid-template-columns:46px 1fr 144px;gap:13px 12px;align-items:center;margin:15px 0 20px;font-size:13px}
+.forest b{font-size:14px}
+.err{position:relative;height:28px;background:linear-gradient(90deg,#e1e8f2 1px,transparent 1px) 0/25% 100%}
+.err:after{content:"";position:absolute;inset:0 auto 0 25%;border-left:1px solid #8a9ab0}
+.err i{height:3px;position:absolute;top:13px;background:var(--violet);z-index:1}
+.err i:before,.err i:after{content:"";width:1px;height:11px;position:absolute;top:-4px;background:inherit}
+.err i:after{right:0}
+.err b{position:absolute;width:13px;height:13px;border:2px solid white;background:var(--violet);top:8px;transform:translateX(-50%);border-radius:50%;z-index:2}
+.faxis{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin:-6px -6px 0}
+.bigstat{font:700 32px/1.3 var(--num);color:var(--teal);margin:10px 0 8px;letter-spacing:-.02em}
+.mini{font:600 14px/1.5 var(--sans);color:var(--muted);letter-spacing:normal}
+.retention{display:flex;height:15px;gap:2px;border-radius:4px;overflow:hidden;margin:22px 0 12px}
+.retention i{background:var(--color)}
+.bullet{font-size:15px;color:var(--muted);padding-left:20px}
+.bullet li+li{margin-top:7px}
+.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}
+.steps strong{display:block;font-size:16px;margin-bottom:7px;color:var(--ink)}
+.steps>div{font-size:14px;color:var(--muted);border-top:2px solid #a8b5dc;padding-top:13px}
+.steps>div+div{border-color:#69b8ab}
+.steps>div:last-child{border-color:#e7b673}
+pre{white-space:pre-wrap;word-break:break-word;border-radius:8px;background:#17283f;color:#dfebfa;padding:17px;line-height:1.75;overflow-wrap:anywhere}
+code,pre{font-family:ui-monospace,Consolas,"Liberation Mono",monospace;font-size:13px}
+.foot{justify-content:space-between;gap:10px;font-size:13px;color:var(--muted);padding:25px 0 32px;flex-wrap:wrap}
+.foot a{text-decoration:none}
+p,.inside{overflow-wrap:anywhere}
+
+@media(max-width:1090px){
+ .hero .wrap{gap:3%;grid-template-columns:1fr 1fr}
+ .waffle{padding-left:5%}.wafflebody{gap:5%}.mark{font-size:13px}.mark b{font-size:18px}.legend77{gap:9px}
+ .cols .panel{padding:21px}.results th,.results td{padding:10px 11px}.results td:nth-child(2){width:27%}
+ .squares{gap:4px}.forest{gap:10px 9px;grid-template-columns:45px 1fr 131px;font-size:12px}
+}
+@media(max-width:920px){
+ .mast .wrap{display:grid;grid-template-columns:1fr auto;gap:0 14px;padding-top:10px}
+ .links{order:4;grid-column:1/-1;overflow-x:auto;height:46px;scrollbar-width:none;gap:26px}
+ .brand{font-size:16px}.brand svg{width:27px;height:27px}.print{font-size:12px;padding:5px 10px}
+ html{scroll-padding-top:104px}
+ .hero .wrap{grid-template-columns:1fr;padding-block:30px;gap:26px}
+ .hero .lede{max-width:100%}.hw{margin-top:14px}
+ .waffle{padding:17px 0 0;border-left:none;border-top:1px solid #fff2}
+ .wafflebody{grid-template-columns:1fr 1fr;gap:26px;margin:15px 0 12px}
+ .squares{gap:4px;max-width:300px}.squares i{aspect-ratio:1.5}.mark{font-size:14px}.legend77{max-width:220px}
+ .cols{grid-template-columns:1fr;gap:0}
+ .chapter{padding-top:34px}.chapter+.chapter{margin-top:33px}
+ .steps{grid-template-columns:1fr;gap:16px}
+ .panel{padding:21px}
+ .results td:nth-child(2){width:auto}.results .bar{min-width:74px}.results td,.results th{padding:10px}
+ .lineplot{max-width:570px;margin-inline:auto}
+}
+@media(max-width:590px){
+ .wrap{width:calc(100% - 32px)}
+ .links{gap:18px}.links a{font-size:13px}
+ .hero .wrap{padding-block:29px 24px;gap:20px}.hero .meta{font-size:12px;gap:7px;letter-spacing:.025em;margin-bottom:12px}
+ .hero .lede{font-size:15.5px;line-height:1.7;margin-top:12px}
+ h1{font-size:clamp(26px,7.4vw,34px)}
+ h2{font-size:24px}h3{font-size:18px}
+ .waffle figcaption{font-size:13px}.waffle figcaption span,.waffle small{font-size:11px}
+ .wafflebody{grid-template-columns:1.1fr 1fr;gap:5%}.mark{gap:5px;font-size:12px}.mark b{font-size:16px}
+ .squares{gap:3px}.squares i{aspect-ratio:1;border-radius:2px}.legend77{gap:8px}.mark .dot{width:8px;height:8px}
+ .hw{font-size:12px;gap:7px}.sub{font-size:15px;margin-bottom:15px}
+ .chapter{padding-top:27px}.chapter+.chapter{margin-top:30px}
+ .cols .panel,.panel{padding:17px 14px;margin-top:13px;border-radius:11px}
+ .panel header{margin-bottom:11px}.panel .note,.note{font-size:13px}.take,.panel .take{padding:11px 12px}
+ .seg button{padding:5px 12px}.tools{width:100%;justify-content:space-between}.csv{font-size:12px}
+ .results td,.results th,td,th{padding:9px 8px;font-size:12px}
+ .results th .dot{display:none}.results td:nth-child(2) .bar{display:none}.valbar{gap:0}
+ .results .num{min-width:0}
+ .winpanel h4{gap:6px 13px;font-size:12px}
+ .winpanel h4 .caption{width:100%;font-size:13px}
+ .forest{grid-template-columns:37px 1fr 117px;font-size:11px}.forest b{font-size:12px}
+ .faxis{font-size:10px}.bigstat{font-size:28px}
+ .legend{gap:8px 14px}.legend span{gap:5px}
+ .lineplot text{font-size:15px}.point{font-size:15px}
+ .panel summary,summary{font-size:14px;padding:12px;gap:8px}
+ .inside{padding:0 12px 14px}
+ .panel .inside{padding:0 9px 14px}
+ .foot{font-size:12px}
+ .scroll tr>:first-child{border-right:1px solid #e4e9f0}
+ .scroll th[scope=row]{max-width:138px;white-space:normal}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@page{size:A4;margin:14mm 12mm 14mm}
+@media print{
+ *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ html{scroll-padding:0}body{background:white;font-size:10pt}
+ .wrap{width:100%;max-width:none}.mast,.js .js-only,.foot a,.tools{display:none!important}
+ .hero .wrap{padding:18px 16px;grid-template-columns:1fr 1fr;gap:3%}
+ h1{font-size:21pt}.hero .lede{font-size:10pt}.hero .meta,.hw{font-size:8pt;margin:8px 0}
+ .waffle{border:0;padding:0 0 0 5%}.wafflebody{gap:5%;grid-template-columns:1.1fr 1fr}
+ .waffle figcaption,.waffle small,.waffle figcaption span,.mark{font-size:8pt}.mark b{font-size:11pt}
+ .squares{gap:3px}.squares i{aspect-ratio:1}.legend77{gap:6px}
+ .chapter+.chapter{break-before:page;border:0;margin-top:0}.chapter{padding-top:18px}
+ h2{font-size:17pt}h3{font-size:13pt}h4,header,h2,h3,summary,.sub,.eyebrow{break-after:avoid}
+ .sub,.panel p,.take,.panel .take,.bullet,.steps>div{font-size:9.5pt}
+ .panel .note,.note,.inside,code,pre{font-size:8.5pt}
+ .cols{grid-template-columns:1fr;gap:0}.steps{grid-template-columns:1fr 1fr 1fr;gap:12px}
+ .panel,.cols .panel{border:0;border-radius:0;box-shadow:none;padding:9px 0;margin:5px 0}
+ .winpanel[hidden]{display:block!important}.winpanel+.winpanel{margin-top:16px}
+ .inside{padding:4px 9px 9px}summary,.panel summary{font-size:10pt;padding:8px 9px}summary:after{display:none}
+ .scroll{overflow:visible;position:static}.scroll tr>:first-child{position:static}
+ .scroll table tr>*{font-size:8pt;white-space:normal;padding:4px 5px}
+ .scroll .results td:nth-child(2){width:28%}.bar{min-width:40px}
+ .scroll,table,tr,.hero,.take,.steps,.lineplot,.forest,.cols .panel,pre{break-inside:avoid}
+ .panel header{margin-bottom:8px}svg.lineplot{max-height:178px}
+ .note{margin:4px 0}details{margin-top:9px}
+}
+
+.short-name,.mobile-help{display:none}
+@media screen and (max-width:850px){.mobile-help{display:inline}}
+@media screen and (max-width:590px){
+ .short-name{display:inline}.wide-name{display:none}
+ .links{gap:10px;justify-content:space-between}.links a{font-size:clamp(11px,3.4vw,13px)}
+ .panel:has(.scroll) .scroll,.inside .scroll{scrollbar-width:thin}
+ .seg button{padding:5px clamp(7px,2.7vw,12px)}
+ .tools{gap:6px}.csv{padding:6px}
+}
+@media print{
+  .chapter+.chapter{break-before:auto;border-top:1px solid #d6dfed;margin-top:12px}
+  .chapter{padding-top:14px}
+  .winpanel+.winpanel,.explorer,#retrieval,#spool,#about{break-before:page}
+  .chapter>.cols{grid-template-columns:1fr 1fr;gap:16px;break-inside:avoid}
+  .panel .cols{grid-template-columns:1fr 1fr;gap:16px;break-inside:avoid}
+  .cols .box{margin:6px 0}
+  .cols .panel .note,.note,.hit,.legend,.steps>div{font-size:8pt}
+  .cols .panel h3{font-size:11.5pt}
+  .bigstat{font-size:18pt}
+  .forest{grid-template-columns:33px 1fr 110px;font-size:7.4pt;gap:4px}
+  .forest b,.hitrow,.hit{font-size:8pt}
+  .hitrow{grid-template-columns:37px 1fr;padding:3px 0;gap:6px}
+  .hit .bar{min-width:50px}
+  .legend{gap:7px}
+  .winpanel .scroll table tr>*{font-size:8.5pt;padding:5px}
+  .inside .scroll{margin-top:6px}
+  .explorer .note,.winpanel .note{font-size:8.5pt}
+  .explorer .sectiontop{margin-bottom:7px}
+  .winpanel h4{margin-bottom:6px}
+  .explorer details{margin-top:10px}
+  .winpanel .take{margin-top:9px;padding:9px 12px}
+  .winpanel+.winpanel{margin-top:0}
+  .panel .inside p, .inside h4{font-size:9pt}
+  .box,.bullet li,details{break-inside:avoid}
+  .sub{margin-bottom:10px}
+  h2{margin-top:7px}h4,.inside h4{margin-top:10px}
+  .bullet li+li{margin-top:4px}
+  #long .scroll .words td,#long .scroll .words th{font-size:8.6pt}
+  #long .scroll .words td{padding:5px 7px}
+  #spool .scroll table tr>*{font-size:7.7pt;padding:3px 4px}
+  .inside .scroll{margin-bottom:6px}
+  .chapter>.panel:not(.explorer){break-inside:avoid}
+
+  #spool details .inside h4{margin:5px 0}
+  #spool details .scroll table tr>*{padding:2px 4px}
+  #spool details .note,#spool details .bullet{font-size:8pt;line-height:1.45}
+  #spool details .bullet li+li{margin-top:2px}
+  #spool details .inside{padding:0 10px 7px}
+  #spool summary{padding:4px 10px}
+  .foot{padding-bottom:0}
+}
+.words td{white-space:normal;text-align:left;min-width:190px}
+.words th:not(:first-child){text-align:left}
+.hitrow{display:grid;grid-template-columns:60px 1fr;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+.hit{display:flex;align-items:center;font:12px/1.6 var(--num);font-weight:550;color:var(--muted);gap:8px}
+.hit .bar{height:7px}.hit span:last-child{min-width:52px;text-align:right}.box h4{margin-top:0}
+.box p:not(.note){margin-top:4px}.inside p{margin-top:10px}
+@media(max-width:590px){.hitrow{grid-template-columns:48px 1fr}.words td{min-width:154px}.words th{width:108px}}
+</style>
+</head><body id="top">
+<div class="mast"><div class="wrap"><a class="brand" href="#top" aria-label="实验报告首页"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><path d="M2 24l16 9 16-9-16-9z" fill="#162b48"/><path d="M2 17l16 9 16-9-16-9z" fill="#536adc" stroke="white" stroke-width="1.3"/><path d="M2 10L18 1l16 9-16 9z" fill="#009989" stroke="white" stroke-width="1.3"/></svg>视频推理实验报告</a>
+<nav class="links" aria-label="章节导航"><a href="#long">长时问答</a><a href="#retrieval">检索与时延</a><a href="#streaming"><span class="wide-name">StreamingBench</span><span class="short-name">实时问答</span></a><a href="#spool">Spool</a><a href="#about">方法与复现</a></nav>
+<button type="button" id="print" class="print js-only"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M6 8V3h12v5M6 17H3V8h18v9h-3M6 14h12v7H6zM16 11h2"/></svg>打印报告</button></div></div>
+<header class="hero"><div class="wrap">
+<div><div class="meta"><span>研究进展</span> / 2026.12.16</div><h1>流式视频的长期记忆</h1>
+<p class="lede">在这 77 道长时记忆题中，DeltaS 答对 <b>51 道</b>。按问题检索历史 KV 后<b class="mint">多答对 1 道</b>，按标注换入则<b class="gold">多答对 5 道</b>。自动检索与随机换入的总分相同。</p>
+<div class="hw">Qwen3.5-4B <i></i> RTX 3090 · 24 GB <i></i> BF16 <i></i> 1 FPS</div></div>
+<figure class="waffle"><figcaption>OVO-S-Bench L2 · 90 帧 · Top-3<span>每格 1 题</span></figcaption><div class="wafflebody"><div class="squares" aria-hidden="true">
+<i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i><i style="--color:#9babff"></i>
+<i style="--color:#6ef0ce"></i>
+<i style="--color:#ffce7e"></i><i style="--color:#ffce7e"></i><i style="--color:#ffce7e"></i><i style="--color:#ffce7e"></i>
+<i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i><i style="--color:#49617c"></i>
+</div><div class="legend77">
+<div class="mark" style="--color:#9babff"><i class="dot" style="--color:#9babff"></i>三组都答对<b>51</b></div>
+<div class="mark" style="--color:#6ef0ce"><i class="dot" style="--color:#6ef0ce"></i>检索与标注答对<b>1</b></div>
+<div class="mark" style="--color:#ffce7e"><i class="dot" style="--color:#ffce7e"></i>仅标注答对<b>4</b></div>
+<div class="mark" style="--color:#b9c9de"><i class="dot" style="--color:#49617c"></i>三组都答错<b>21</b></div>
+</div></div><small>根据配对结果推算。三组分别为 DeltaS、自动检索和标注换入。</small></figure></div></header>
+<main class="wrap">
+<section id="long" class="chapter"><div class="eyebrow"><b>01</b><i></i>OVO-S-BENCH  /  L2</div>
+<h2>扩大窗口能提高检索收益吗？</h2>
+<p class="sub">这 77 道题来自 36 个视频。每道题从标注证据结束到提问的间隔都超过 90 秒。窗口从 11 帧扩大到 90 帧，DeltaS 答对的题数从 49 增至 51。检索换入的额外收益没有随之稳定上升。</p>
+<article class="panel explorer"><div class="sectiontop">
+<h3>七种方法的同题对照</h3>
+<div class="tools js-only"><div class="seg" role="group" aria-label="选择 GPU 常驻窗口">
+<button type="button" aria-controls="w11" aria-pressed="false" data-window="11">11 帧</button>
+<button type="button" aria-controls="w44" aria-pressed="false" data-window="44">44 帧</button>
+<button type="button" aria-controls="w90" aria-pressed="true" data-window="90">90 帧</button>
+</div><button class="csv" id="export" type="button" title="导出三个窗口的 21 组汇总数据"><span aria-hidden="true">↓</span> 导出 CSV</button></div></div>
+<div id="panels" aria-live="polite">
+<div id="w90" class="winpanel">
+<h4><b class="caption">90 帧容量 · 16,384 token · Top-3</b><span>GPU 峰值 <strong>10.66 GiB</strong></span><span>CPU 归档 <strong>23.67 GiB</strong></span></h4>
+<div class="scroll" tabindex="0" role="region" aria-label="90 帧各方法准确率及首 token 查询耗时"><table class="results"><caption class="sr">90 帧各方法准确率及首 token 查询耗时</caption>
+<thead>
+<tr><th scope="col">方法</th><th scope="col">准确率</th><th scope="col">答对</th><th scope="col">证据覆盖</th><th scope="col">P50 毫秒</th><th scope="col">P95 毫秒</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row"><i class="dot" style="--color:#8698b2"></i>Recent</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:59.740%;background:#8698b2"></i></span><span class="num">59.74%</span></div></td><td>46 / 77</td><td>0.00%</td><td>64.7</td><td>230.4</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#5165ce"></i>DeltaS</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:66.234%;background:#5165ce"></i></span><span class="num">66.23%</span></div></td><td>51 / 77</td><td>19.40%</td><td>63.8</td><td>77.2</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#4097a0"></i>Recent + Event</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:62.338%;background:#4097a0"></i></span><span class="num">62.34%</span></div></td><td>48 / 77</td><td>2.85%</td><td>166.5</td><td>335.7</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#90a5b8"></i>DeltaS + Random</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:67.532%;background:#90a5b8"></i></span><span class="num">67.53%</span></div></td><td>52 / 77</td><td>19.33%</td><td>157.3</td><td>192.8</td></tr>
+<tr class="focusrow"><th scope="row"><i class="dot" style="--color:#008477"></i>DeltaS + Event</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:67.532%;background:#008477"></i></span><span class="num">67.53%</span></div></td><td>52 / 77</td><td>21.07%</td><td>159.6</td><td>189.3</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#ba711a"></i>DeltaS + Oracle</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:72.727%;background:#ba711a"></i></span><span class="num">72.73%</span></div></td><td>56 / 77</td><td>40.66%</td><td>161.1</td><td>191.8</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#bd9158"></i>Oracle Reset</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:70.130%;background:#bd9158"></i></span><span class="num">70.13%</span></div></td><td>54 / 77</td><td>—</td><td>3,272.7</td><td>3,306.6</td></tr>
+</tbody>
+</table></div>
+<p class="take"><b>90 帧 · 检索换入相对 DeltaS</b>　多答对 1 题，没有丢分，净增 1.30 pp。查询 P50 增加 95.8 ms。随机换入和自动检索都答对 52 题，双方各独赢 1 题。</p>
+<details><summary>展开 90 帧的配对差异与 KV 传输量</summary><div class="inside">
+<div class="scroll" tabindex="0" role="region" aria-label="配对准确率差"><table class=""><caption class="sr">配对准确率差</caption>
+<thead>
+<tr><th scope="col">基线 → 比较组</th><th scope="col">差值 pp</th><th scope="col">95% 区间</th><th scope="col">独赢</th><th scope="col">独输</th></tr>
+</thead>
+<tbody>
+<tr class="focusrow"><th scope="row">DeltaS → DeltaS + Event</th><td>+1.30</td><td>[0.0, +4.2]</td><td>1</td><td>0</td></tr>
+<tr><th scope="row">Recent → DeltaS</th><td>+6.49</td><td>[−3.9, +17.8]</td><td>11</td><td>6</td></tr>
+<tr><th scope="row">Recent → Recent + Event</th><td>+2.60</td><td>[−6.6, +12.0]</td><td>8</td><td>6</td></tr>
+<tr><th scope="row">Recent + Event → DeltaS + Event</th><td>+5.19</td><td>[−1.5, +12.5]</td><td>7</td><td>3</td></tr>
+<tr><th scope="row">DeltaS + Random → DeltaS + Event</th><td>0.00</td><td>[−3.6, +3.8]</td><td>1</td><td>1</td></tr>
+<tr><th scope="row">DeltaS → DeltaS + Oracle</th><td>+6.49</td><td>[+1.6, +12.1]</td><td>5</td><td>0</td></tr>
+<tr><th scope="row">DeltaS + Event → DeltaS + Oracle</th><td>+5.19</td><td>[+1.2, +10.5]</td><td>4</td><td>0</td></tr>
+</tbody>
+</table></div>
+<p class="note">赢输按箭头后的方法计算。区间按视频聚类重采样，少量独赢会使区间对样本非常敏感。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="证据覆盖及 CPU 到 GPU 的传输量"><table class=""><caption class="sr">证据覆盖及 CPU 到 GPU 的传输量</caption>
+<thead>
+<tr><th scope="col">方法</th><th scope="col">覆盖 %</th><th scope="col">新命中 %</th><th scope="col">移出 %</th><th scope="col">平均换入 token</th><th scope="col">传输 MiB</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Recent</th><td>0.00</td><td>0.00</td><td>0.00</td><td>0.0</td><td>0.0</td></tr>
+<tr><th scope="row">DeltaS</th><td>19.40</td><td>0.00</td><td>0.00</td><td>0.0</td><td>0.0</td></tr>
+<tr><th scope="row">Recent + Event</th><td>2.85</td><td>14.29</td><td>0.00</td><td>1,092.0</td><td>34.1</td></tr>
+<tr><th scope="row">DeltaS + Random</th><td>19.33</td><td>20.78</td><td>0.73</td><td>1,074.3</td><td>33.6</td></tr>
+<tr class="focusrow"><th scope="row">DeltaS + Event</th><td>21.07</td><td>19.48</td><td>0.68</td><td>1,028.6</td><td>32.1</td></tr>
+<tr><th scope="row">DeltaS + Oracle</th><td>40.66</td><td>98.70</td><td>0.72</td><td>1,078.4</td><td>33.7</td></tr>
+<tr><th scope="row">Oracle Reset</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+</tbody>
+</table></div>
+<p class="note">新命中指换入时至少补回一个标注区间 token 的题占比。移出率是换入过程中被挤出的标注 token 数占区间总数的逐题均值。两者可以同时发生。</p></div>
+</details>
+</div>
+<div id="w11" class="winpanel">
+<h4><b class="caption">11 帧容量 · 2,048 token · Top-3</b><span>GPU 峰值 <strong>9.16 GiB</strong></span><span>CPU 归档 <strong>24.11 GiB</strong></span></h4>
+<div class="scroll" tabindex="0" role="region" aria-label="11 帧各方法准确率及首 token 查询耗时"><table class="results"><caption class="sr">11 帧各方法准确率及首 token 查询耗时</caption>
+<thead>
+<tr><th scope="col">方法</th><th scope="col">准确率</th><th scope="col">答对</th><th scope="col">证据覆盖</th><th scope="col">P50 毫秒</th><th scope="col">P95 毫秒</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row"><i class="dot" style="--color:#8698b2"></i>Recent</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:55.844%;background:#8698b2"></i></span><span class="num">55.84%</span></div></td><td>43 / 77</td><td>0.00%</td><td>61.3</td><td>75.2</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#5165ce"></i>DeltaS</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:63.636%;background:#5165ce"></i></span><span class="num">63.64%</span></div></td><td>49 / 77</td><td>1.05%</td><td>61.4</td><td>80.8</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#4097a0"></i>Recent + Event</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:66.234%;background:#4097a0"></i></span><span class="num">66.23%</span></div></td><td>51 / 77</td><td>2.84%</td><td>145.1</td><td>175.4</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#90a5b8"></i>DeltaS + Random</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:62.338%;background:#90a5b8"></i></span><span class="num">62.34%</span></div></td><td>48 / 77</td><td>0.51%</td><td>139.5</td><td>175.1</td></tr>
+<tr class="focusrow"><th scope="row"><i class="dot" style="--color:#008477"></i>DeltaS + Event</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:70.130%;background:#008477"></i></span><span class="num">70.13%</span></div></td><td>54 / 77</td><td>2.84%</td><td>139.5</td><td>322.1</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#ba711a"></i>DeltaS + Oracle</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:74.026%;background:#ba711a"></i></span><span class="num">74.03%</span></div></td><td>57 / 77</td><td>23.70%</td><td>142.4</td><td>195.6</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#bd9158"></i>Oracle Reset</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:68.831%;background:#bd9158"></i></span><span class="num">68.83%</span></div></td><td>53 / 77</td><td>—</td><td>428.6</td><td>454.5</td></tr>
+</tbody>
+</table></div>
+<p class="take"><b>11 帧 · 检索换入相对 DeltaS</b>　答对了原先错的 7 题，同时答错了原先对的 2 题，净增 6.49 pp。查询 P50 增加 78.1 ms。这组的净增幅最大，95% 区间仍跨过零。</p>
+<details><summary>展开 11 帧的配对差异与 KV 传输量</summary><div class="inside">
+<div class="scroll" tabindex="0" role="region" aria-label="配对准确率差"><table class=""><caption class="sr">配对准确率差</caption>
+<thead>
+<tr><th scope="col">基线 → 比较组</th><th scope="col">差值 pp</th><th scope="col">95% 区间</th><th scope="col">独赢</th><th scope="col">独输</th></tr>
+</thead>
+<tbody>
+<tr class="focusrow"><th scope="row">DeltaS → DeltaS + Event</th><td>+6.49</td><td>[−1.1, +14.1]</td><td>7</td><td>2</td></tr>
+<tr><th scope="row">Recent → DeltaS</th><td>+7.79</td><td>[0.0, +16.5]</td><td>13</td><td>7</td></tr>
+<tr><th scope="row">Recent → Recent + Event</th><td>+10.39</td><td>[−1.2, +22.1]</td><td>13</td><td>5</td></tr>
+<tr><th scope="row">Recent + Event → DeltaS + Event</th><td>+3.90</td><td>[−1.4, +9.4]</td><td>4</td><td>1</td></tr>
+<tr><th scope="row">DeltaS + Random → DeltaS + Event</th><td>+7.79</td><td>[−2.5, +17.5]</td><td>11</td><td>5</td></tr>
+<tr><th scope="row">DeltaS → DeltaS + Oracle</th><td>+10.39</td><td>[0.0, +19.6]</td><td>14</td><td>6</td></tr>
+<tr><th scope="row">DeltaS + Event → DeltaS + Oracle</th><td>+3.90</td><td>[−5.8, +13.9]</td><td>9</td><td>6</td></tr>
+</tbody>
+</table></div>
+<p class="note">赢输按箭头后的方法计算。区间按视频聚类重采样，少量独赢会使区间对样本非常敏感。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="证据覆盖及 CPU 到 GPU 的传输量"><table class=""><caption class="sr">证据覆盖及 CPU 到 GPU 的传输量</caption>
+<thead>
+<tr><th scope="col">方法</th><th scope="col">覆盖 %</th><th scope="col">新命中 %</th><th scope="col">移出 %</th><th scope="col">平均换入 token</th><th scope="col">传输 MiB</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Recent</th><td>0.00</td><td>0.00</td><td>0.00</td><td>0.0</td><td>0.0</td></tr>
+<tr><th scope="row">DeltaS</th><td>1.05</td><td>0.00</td><td>0.00</td><td>0.0</td><td>0.0</td></tr>
+<tr><th scope="row">Recent + Event</th><td>2.84</td><td>12.99</td><td>0.00</td><td>1,092.0</td><td>34.1</td></tr>
+<tr><th scope="row">DeltaS + Random</th><td>0.51</td><td>16.88</td><td>1.05</td><td>1,079.0</td><td>33.7</td></tr>
+<tr class="focusrow"><th scope="row">DeltaS + Event</th><td>2.84</td><td>12.99</td><td>0.55</td><td>808.4</td><td>25.3</td></tr>
+<tr><th scope="row">DeltaS + Oracle</th><td>23.70</td><td>100.00</td><td>0.94</td><td>1,081.4</td><td>33.8</td></tr>
+<tr><th scope="row">Oracle Reset</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+</tbody>
+</table></div>
+<p class="note">新命中指换入时至少补回一个标注区间 token 的题占比。移出率是换入过程中被挤出的标注 token 数占区间总数的逐题均值。两者可以同时发生。</p></div>
+</details>
+</div>
+<div id="w44" class="winpanel">
+<h4><b class="caption">44 帧容量 · 8,192 token · Top-3</b><span>GPU 峰值 <strong>9.73 GiB</strong></span><span>CPU 归档 <strong>23.92 GiB</strong></span></h4>
+<div class="scroll" tabindex="0" role="region" aria-label="44 帧各方法准确率及首 token 查询耗时"><table class="results"><caption class="sr">44 帧各方法准确率及首 token 查询耗时</caption>
+<thead>
+<tr><th scope="col">方法</th><th scope="col">准确率</th><th scope="col">答对</th><th scope="col">证据覆盖</th><th scope="col">P50 毫秒</th><th scope="col">P95 毫秒</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row"><i class="dot" style="--color:#8698b2"></i>Recent</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:58.442%;background:#8698b2"></i></span><span class="num">58.44%</span></div></td><td>45 / 77</td><td>0.00%</td><td>62.8</td><td>74.8</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#5165ce"></i>DeltaS</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:64.935%;background:#5165ce"></i></span><span class="num">64.94%</span></div></td><td>50 / 77</td><td>8.85%</td><td>62.7</td><td>70.8</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#4097a0"></i>Recent + Event</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:67.532%;background:#4097a0"></i></span><span class="num">67.53%</span></div></td><td>52 / 77</td><td>2.85%</td><td>153.8</td><td>193.0</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#90a5b8"></i>DeltaS + Random</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:63.636%;background:#90a5b8"></i></span><span class="num">63.64%</span></div></td><td>49 / 77</td><td>9.91%</td><td>149.1</td><td>175.3</td></tr>
+<tr class="focusrow"><th scope="row"><i class="dot" style="--color:#008477"></i>DeltaS + Event</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:64.935%;background:#008477"></i></span><span class="num">64.94%</span></div></td><td>50 / 77</td><td>11.23%</td><td>155.9</td><td>191.9</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#ba711a"></i>DeltaS + Oracle</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:70.130%;background:#ba711a"></i></span><span class="num">70.13%</span></div></td><td>54 / 77</td><td>30.56%</td><td>149.4</td><td>172.5</td></tr>
+<tr><th scope="row"><i class="dot" style="--color:#bd9158"></i>Oracle Reset</th><td><div class="valbar"><span class="bar" aria-hidden="true"><i style="width:70.130%;background:#bd9158"></i></span><span class="num">70.13%</span></div></td><td>54 / 77</td><td>—</td><td>1,478.1</td><td>1,491.0</td></tr>
+</tbody>
+</table></div>
+<p class="take"><b>44 帧 · 检索换入相对 DeltaS</b>　各有 1 题只有一方答对，净差 0.00 pp。查询 P50 增加 93.2 ms。两种方法都答对 50 题。</p>
+<details><summary>展开 44 帧的配对差异与 KV 传输量</summary><div class="inside">
+<div class="scroll" tabindex="0" role="region" aria-label="配对准确率差"><table class=""><caption class="sr">配对准确率差</caption>
+<thead>
+<tr><th scope="col">基线 → 比较组</th><th scope="col">差值 pp</th><th scope="col">95% 区间</th><th scope="col">独赢</th><th scope="col">独输</th></tr>
+</thead>
+<tbody>
+<tr class="focusrow"><th scope="row">DeltaS → DeltaS + Event</th><td>0.00</td><td>[−3.7, +3.8]</td><td>1</td><td>1</td></tr>
+<tr><th scope="row">Recent → DeltaS</th><td>+6.49</td><td>[−4.6, +17.6]</td><td>12</td><td>7</td></tr>
+<tr><th scope="row">Recent → Recent + Event</th><td>+9.09</td><td>[−1.5, +20.3]</td><td>13</td><td>6</td></tr>
+<tr><th scope="row">Recent + Event → DeltaS + Event</th><td>−2.60</td><td>[−12.2, +5.6]</td><td>4</td><td>6</td></tr>
+<tr><th scope="row">DeltaS + Random → DeltaS + Event</th><td>+1.30</td><td>[0.0, +4.2]</td><td>1</td><td>0</td></tr>
+<tr><th scope="row">DeltaS → DeltaS + Oracle</th><td>+5.19</td><td>[0.0, +11.8]</td><td>4</td><td>0</td></tr>
+<tr><th scope="row">DeltaS + Event → DeltaS + Oracle</th><td>+5.19</td><td>[−1.5, +14.9]</td><td>5</td><td>1</td></tr>
+</tbody>
+</table></div>
+<p class="note">赢输按箭头后的方法计算。区间按视频聚类重采样，少量独赢会使区间对样本非常敏感。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="证据覆盖及 CPU 到 GPU 的传输量"><table class=""><caption class="sr">证据覆盖及 CPU 到 GPU 的传输量</caption>
+<thead>
+<tr><th scope="col">方法</th><th scope="col">覆盖 %</th><th scope="col">新命中 %</th><th scope="col">移出 %</th><th scope="col">平均换入 token</th><th scope="col">传输 MiB</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Recent</th><td>0.00</td><td>0.00</td><td>0.00</td><td>0.0</td><td>0.0</td></tr>
+<tr><th scope="row">DeltaS</th><td>8.85</td><td>0.00</td><td>0.00</td><td>0.0</td><td>0.0</td></tr>
+<tr><th scope="row">Recent + Event</th><td>2.85</td><td>14.29</td><td>0.00</td><td>1,092.0</td><td>34.1</td></tr>
+<tr><th scope="row">DeltaS + Random</th><td>9.91</td><td>25.97</td><td>0.47</td><td>1,079.0</td><td>33.7</td></tr>
+<tr class="focusrow"><th scope="row">DeltaS + Event</th><td>11.23</td><td>18.18</td><td>0.43</td><td>955.2</td><td>29.9</td></tr>
+<tr><th scope="row">DeltaS + Oracle</th><td>30.56</td><td>100.00</td><td>0.39</td><td>1,058.9</td><td>33.1</td></tr>
+<tr><th scope="row">Oracle Reset</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+</tbody>
+</table></div>
+<p class="note">新命中指换入时至少补回一个标注区间 token 的题占比。移出率是换入过程中被挤出的标注 token 数占区间总数的逐题均值。两者可以同时发生。</p></div>
+</details>
+</div>
+</div>
+<p class="note"><span class="mobile-help">左右滑动表格可查看全部指标。</span>横条从 0% 起算。P50、P95 为从已编码视频状态到首个答案 token 得分的查询耗时。GPU 峰值取该窗口全部方法的最大分配量。CPU 归档仅计单条轨迹的 KV 张量，额外还需要视觉特征和索引内存。</p>
+</article>
+<div class="cols">
+<article class="panel"><header>
+<h3>换入前后，准确率差多少？</h3>
+<p class="note">DeltaS + Event 减去 DeltaS，单位为百分点（pp）。横线为 95% 区间。</p></header><div class="forest" role="img" aria-label="11、44、90 帧下检索对 DeltaS 的准确率增益和 95% 区间"><b>11 帧</b><div class="err"><i style="left:19.5%;width:76.0%"></i><b style="left:57.46753246753247%"></b></div><span>+6.49　[−1.1, +14.1]</span><b>44 帧</b><div class="err"><i style="left:6.499999999999999%;width:37.5%"></i><b style="left:25.0%"></b></div><span>0.00　[−3.7, +3.8]</span><b>90 帧</b><div class="err"><i style="left:25%;width:21.0%"></i><b style="left:31.493506493506494%"></b></div><span>+1.30　[0.0, +4.2]</span><span></span><div class="faxis"><span>−5</span><span>0</span><span>5</span><span>10</span><span>15</span></div></div>
+<p class="note">从 11 帧扩大到 90 帧，换入净收益变化为 <b>−5.19 pp</b>（95% 区间 −13.16 至 +2.86）。从 44 帧到 90 帧为 +1.30 pp（−2.86 至 +5.71）。两个区间都包含零，尚不能确定窗口大小会改变检索收益。</p>
+</article>
+<article class="panel"><header>
+<h3>换入前，DeltaS 留下了多少证据？</h3></header><div class="bigstat">64 / 77 <span class="mini">题仍有标注区间的 KV</span></div><div class="retention" aria-hidden="true"><i style="--color:#becada;flex:13"></i><i style="--color:#6375d2;flex:63"></i><i style="--color:#008477;flex:1"></i></div><div class="legend"><span><i class="dot" style="--color:#becada"></i>完全移出 13</span><span><i class="dot" style="--color:#6375d2"></i>保留部分 63</span><span><i class="dot" style="--color:#008477"></i>完整保留 1</span></div>
+<p class="note">90 帧容量下，DeltaS 平均保留了 19.40% 的标注区间 token。自动检索将覆盖率提高至 <b>21.07%</b>，标注换入达到 <b>40.66%</b>。区间内可能有大量与答案无关的画面。</p>
+</article></div>
+<details><summary>读懂七种方法与窗口预算</summary><div class="inside">
+<div class="scroll" tabindex="0" role="region" aria-label="方法说明"><table class="words"><caption class="sr">方法说明</caption>
+<thead>
+<tr><th scope="col">方法</th><th scope="col">视频接入和查询策略</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Recent</th><td>保留前缀与最近的连续视频 KV，GDN 状态持续更新。</td></tr>
+<tr><th scope="row">DeltaS</th><td>按 GDN 状态变化幅度和四个时间桶选择常驻 KV，可保留更早的 token。</td></tr>
+<tr><th scope="row">Recent + Event</th><td>从 Recent 完全移出的两帧块中检索，替换最早的常驻帧。</td></tr>
+<tr><th scope="row">DeltaS + Random</th><td>从部分或完全移出的块中均匀无放回抽样，实验种子为 7。</td></tr>
+<tr><th scope="row">DeltaS + Event</th><td>以题干查询向量和历史键向量的余弦相似度排序，只补回缺失的 KV。</td></tr>
+<tr><th scope="row">DeltaS + Oracle</th><td>从能补回标注证据的块中均匀选取，不足三块时按检索排名补足。</td></tr>
+<tr><th scope="row">Oracle Reset</th><td>从证据区间均匀取至多三块，补齐最近完整帧，从前缀重新计算全部状态。</td></tr>
+</tbody>
+</table></div>
+<p class="note">帧数表示 GPU 常驻视频 KV 的容量。Recent 只保留近期帧，DeltaS 可以跨时间保留更早的证据。预留前缀后向下取整，三档分别为 2,002、8,008、16,380 个视频 token。每秒采一帧，每块两帧，换入时保护最近 5 帧。DeltaS 按 token 驱逐，一个块可以部分常驻。Oracle 读取人工标注，代表诊断性对照，无法直接用于在线推理。</p></div>
+</details>
+</section>
+<section id="retrieval" class="chapter"><div class="eyebrow"><b>02</b><i></i>OVO-S-BENCH  /  消融</div>
+<h2>换回更多历史，答题会更准吗？</h2>
+<p class="sub">固定 90 帧容量，所有 K 值复用同一条 DeltaS 视频流和同一次检索排序。K 指选取的历史块数，每块含两个采样帧。</p>
+<div class="cols">
+<article class="panel"><header>
+<h3>K = 6 时观察到最高准确率</h3></header><div class="legend"><span><i class="dot" style="--color:#007d70"></i>准确率</span></div><svg class="lineplot" viewBox="0 0 528 237" role="img" aria-label="不同检索块数的答题准确率"><path d="M48 194.0H486" stroke="#dee5ef" stroke-dasharray="3 3"/><text x="38.00" y="198.00" text-anchor="end" class="" fill="#617185">64%</text><path d="M48 152.0H486" stroke="#dee5ef" stroke-dasharray="3 3"/><text x="38.00" y="156.00" text-anchor="end" class="" fill="#617185">66%</text><path d="M48 110.0H486" stroke="#dee5ef" stroke-dasharray="3 3"/><text x="38.00" y="114.00" text-anchor="end" class="" fill="#617185">68%</text><path d="M48 68.0H486" stroke="#dee5ef" stroke-dasharray="3 3"/><text x="38.00" y="72.00" text-anchor="end" class="" fill="#617185">70%</text><path d="M48 26.0H486" stroke="#dee5ef" stroke-dasharray="3 3"/><text x="38.00" y="30.00" text-anchor="end" class="" fill="#617185">72%</text><text x="48.00" y="220.00" text-anchor="middle" class="" fill="#617185">K=0</text><text x="157.50" y="220.00" text-anchor="middle" class="" fill="#617185">K=1</text><text x="267.00" y="220.00" text-anchor="middle" class="" fill="#617185">K=3</text><text x="376.50" y="220.00" text-anchor="middle" class="" fill="#617185">K=6</text><text x="486.00" y="220.00" text-anchor="middle" class="" fill="#617185">K=12</text><polyline points="48.0,147.1 157.5,147.1 267.0,119.8 376.5,65.3 486.0,119.8" fill="none" stroke="#007d70" stroke-width="3" stroke-linejoin="round"/><circle cx="48.0" cy="147.09090909090912" r="5" stroke="white" stroke-width="2" fill="#007d70"><title>准确率 · K=0 · 66.23%</title></circle><text x="48.00" y="135.09" text-anchor="middle" class="point" fill="#007d70">66.23</text><circle cx="157.5" cy="147.09090909090912" r="5" stroke="white" stroke-width="2" fill="#007d70"><title>准确率 · K=1 · 66.23%</title></circle><text x="157.50" y="135.09" text-anchor="middle" class="point" fill="#007d70">66.23</text><circle cx="267.0" cy="119.81818181818176" r="5" stroke="white" stroke-width="2" fill="#007d70"><title>准确率 · K=3 · 67.53%</title></circle><text x="267.00" y="107.82" text-anchor="middle" class="point" fill="#007d70">67.53</text><circle cx="376.5" cy="65.27272727272731" r="5" stroke="white" stroke-width="2" fill="#007d70"><title>准确率 · K=6 · 70.13%</title></circle><text x="376.50" y="53.27" text-anchor="middle" class="point" fill="#007d70">70.13</text><circle cx="486.0" cy="119.81818181818176" r="5" stroke="white" stroke-width="2" fill="#007d70"><title>准确率 · K=12 · 67.53%</title></circle><text x="486.00" y="107.82" text-anchor="middle" class="point" fill="#007d70">67.53</text></svg>
+<p class="note">K=6 答对 54 题，比 K=0 多 3 题。K=12 的新命中率继续提高到 40.26%，正确数却回落到 52。K=6 还缺少等量的随机和标注对照，不能据此认定它最优。</p>
+</article>
+<article class="panel"><header>
+<h3>自动检索能找回多少证据？</h3></header><div class="legend"><span><i class="dot" style="--color:#008477"></i>自动检索</span><span><i class="dot" style="--color:#879aaf"></i>随机换入</span><span><i class="dot" style="--color:#ba711a"></i>标注换入</span></div><div class="hitrow"><b>11 帧</b><div><div class="hit"><span class="bar" aria-hidden="true"><i style="width:12.990%;background:#008477"></i></span><span>12.99%</span></div><div class="hit"><span class="bar" aria-hidden="true"><i style="width:16.880%;background:#90a5b8"></i></span><span>16.88%</span></div><div class="hit"><span class="bar" aria-hidden="true"><i style="width:100.000%;background:#ba711a"></i></span><span>100.00%</span></div></div></div><div class="hitrow"><b>44 帧</b><div><div class="hit"><span class="bar" aria-hidden="true"><i style="width:18.180%;background:#008477"></i></span><span>18.18%</span></div><div class="hit"><span class="bar" aria-hidden="true"><i style="width:25.970%;background:#90a5b8"></i></span><span>25.97%</span></div><div class="hit"><span class="bar" aria-hidden="true"><i style="width:100.000%;background:#ba711a"></i></span><span>100.00%</span></div></div></div><div class="hitrow"><b>90 帧</b><div><div class="hit"><span class="bar" aria-hidden="true"><i style="width:19.480%;background:#008477"></i></span><span>19.48%</span></div><div class="hit"><span class="bar" aria-hidden="true"><i style="width:20.780%;background:#90a5b8"></i></span><span>20.78%</span></div><div class="hit"><span class="bar" aria-hidden="true"><i style="width:98.700%;background:#ba711a"></i></span><span>98.70%</span></div></div></div>
+<p class="note">Top-3 新命中率指换入时至少补回一个标注区间 token 的题占比。三个窗口下，自动检索的点估计都低于随机换入。90 帧下两者分别覆盖 15 和 16 道新增命中题，单次随机种子不足以判定优劣。</p>
+</article></div>
+<article class="panel"><header>
+<h3>换入量与查询成本</h3></header>
+<div class="scroll" tabindex="0" role="region" aria-label="90 帧下的 Top-K 消融"><table class=""><caption class="sr">90 帧下的 Top-K 消融</caption>
+<thead>
+<tr><th scope="col">Top-K</th><th scope="col">答对</th><th scope="col">准确率</th><th scope="col">证据覆盖</th><th scope="col">新命中</th><th scope="col">换入 token</th><th scope="col">P50 毫秒</th><th scope="col">赢 / 输</th><th scope="col">差值 95% 区间</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">0</th><td>51 / 77</td><td>66.23%</td><td>19.40%</td><td>0.00%</td><td>0.0</td><td>63.8</td><td>—</td><td>—</td></tr>
+<tr><th scope="row">1</th><td>51 / 77</td><td>66.23%</td><td>19.79%</td><td>12.99%</td><td>327.3</td><td>155.0</td><td>0 / 0</td><td>[0.0, 0.0]</td></tr>
+<tr><th scope="row">3</th><td>52 / 77</td><td>67.53%</td><td>21.07%</td><td>19.48%</td><td>1,028.6</td><td>159.6</td><td>1 / 0</td><td>[0.0, +4.2]</td></tr>
+<tr class="focusrow"><th scope="row">6</th><td>54 / 77</td><td>70.13%</td><td>21.78%</td><td>25.97%</td><td>2,081.5</td><td>175.2</td><td>3 / 0</td><td>[0.0, +8.3]</td></tr>
+<tr><th scope="row">12</th><td>52 / 77</td><td>67.53%</td><td>23.12%</td><td>40.26%</td><td>4,205.1</td><td>202.8</td><td>3 / 2</td><td>[−3.0, +5.8]</td></tr>
+</tbody>
+</table></div>
+<p class="take"><b>一次额外问答占了多少时间？</b>　K 从 0 增到 1，查询中位数增加 91.2 ms，从 1 增到 6 再增加 20.2 ms。换入路径包含首次提问、排序、传输与再次提问，现有汇总无法单独分离每一步耗时。</p>
+<p class="note">赢输与区间均相对 K=0。不同块可有部分 KV 常驻，因此实际换入的 token 数会小于或等于 364 × K。</p>
+</article>
+<article class="panel"><header>
+<h3>DeltaS 相比 Recent 的净增分都来自间隔超过 10 分钟的题</h3></header>
+<div class="scroll" tabindex="0" role="region" aria-label="90 帧窗口分距离准确率"><table class=""><caption class="sr">90 帧窗口分距离准确率</caption>
+<thead>
+<tr><th scope="col">证据间隔</th><th scope="col">题量</th><th scope="col">Recent</th><th scope="col">DeltaS</th><th scope="col">R + Event</th><th scope="col">D + Random</th><th scope="col">D + Event</th><th scope="col">D + Oracle</th><th scope="col">Oracle Reset</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">90–300 秒</th><td>34</td><td>61.76%</td><td>61.76%</td><td>61.76%</td><td>61.76%</td><td>61.76%</td><td>70.59%</td><td>64.71%</td></tr>
+<tr><th scope="row">300–600 秒</th><td>19</td><td>63.16%</td><td>63.16%</td><td>63.16%</td><td>63.16%</td><td>63.16%</td><td>63.16%</td><td>63.16%</td></tr>
+<tr class="focusrow"><th scope="row">超过 600 秒</th><td>24</td><td>54.17%</td><td>75.00%</td><td>62.50%</td><td>79.17%</td><td>79.17%</td><td>83.33%</td><td>83.33%</td></tr>
+</tbody>
+</table></div>
+<p class="note">R 指 Recent，D 指 DeltaS。间隔按提问时间减标注结束时间计算。各组左开右闭，最后一组严格超过 600 秒。</p>
+<p>前两组中 Recent 和 DeltaS 的总分相同。最后 24 题中，Recent 答对 13 题，DeltaS 答对 18 题，自动检索和随机换入都答对 19 题，标注换入答对 20 题。这 5 题净增分与题型、视频来源也可能有关，不能单凭这组数据归因于时间距离。</p>
+<details><summary>查看各时间段的覆盖率、增益与时延</summary><div class="inside">
+<div class="scroll" tabindex="0" role="region" aria-label="不同时间段的证据覆盖率与查询时延"><table class=""><caption class="sr">不同时间段的证据覆盖率与查询时延</caption>
+<thead>
+<tr><th scope="col">间隔</th><th scope="col">DeltaS → 加入 Event</th><th scope="col">新命中</th><th scope="col">P50 毫秒</th><th scope="col">准确率差 pp</th><th scope="col">95% 区间</th><th scope="col">独赢 / 独输</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">90–300 秒</th><td>23.3% → 23.8%</td><td>14.7%</td><td>63.3 → 156.4</td><td>0.00</td><td>[0.0, 0.0]</td><td>0 / 0</td></tr>
+<tr><th scope="row">300–600 秒</th><td>20.1% → 22.0%</td><td>21.1%</td><td>64.4 → 160.3</td><td>0.00</td><td>[0.0, 0.0]</td><td>0 / 0</td></tr>
+<tr><th scope="row">超过 600 秒</th><td>13.2% → 16.4%</td><td>25.0%</td><td>63.6 → 159.7</td><td>+4.17</td><td>[0.0, +13.6]</td><td>1 / 0</td></tr>
+</tbody>
+</table></div></div>
+</details>
+</article>
+</section>
+<section id="streaming" class="chapter"><div class="eyebrow"><b>03</b><i></i>STREAMINGBENCH  /  实时视觉理解</div>
+<h2>实时问答中，历史记忆有多大作用？</h2>
+<p class="sub">500 个视频共 2,500 题。视频 sample_332 的后两题超出可验证前缀，最终计分 2,498 题。以下各轮的基线、分辨率和批量不同，只在同轮内比较。</p>
+<article class="panel"><header>
+<h3>8K 预算下，最近帧策略在这批题中得分最高</h3>
+<p class="note">单流对照 · 相同提问时刻、相同 8,192 token 预算 · Uniform 在历史时间桶中随机保留 token。</p></header>
+<div class="scroll" tabindex="0" role="region" aria-label="StreamingBench 实时视觉理解 KV 管理对照"><table class=""><caption class="sr">StreamingBench 实时视觉理解 KV 管理对照</caption>
+<thead>
+<tr><th scope="col">KV 管理方式</th><th scope="col">答对</th><th scope="col">准确率</th><th scope="col">接入 P50 / P95 毫秒</th><th scope="col">查询 P50 / P95 毫秒</th><th scope="col">峰值 GiB</th></tr>
+</thead>
+<tbody>
+<tr class="focusrow"><th scope="row">Recent</th><td>1,813</td><td>72.58%</td><td>59.14 / 61.15</td><td>63.01 / 128.37</td><td>9.60</td></tr>
+<tr><th scope="row">Uniform</th><td>1,801</td><td>72.10%</td><td>62.03 / 64.26</td><td>63.08 / 131.43</td><td>9.60</td></tr>
+<tr><th scope="row">DeltaS</th><td>1,781</td><td>71.30%</td><td>63.47 / 65.62</td><td>63.03 / 132.17</td><td>9.60</td></tr>
+</tbody>
+</table></div>
+<p class="note">输入画布 224 × 224，处理器输出 256 × 256，每帧 66 token。8,192 token 约等于 124 帧的容量。接入按每个双帧块统计，三组各 94,525 次。</p>
+<p>首次驱逐前的 725 题，三种策略都答对 565 题，选项也完全一致。全体题中，DeltaS 相比 Recent 独赢 88、独输 120，净少 32 题，差值为 <b>−1.28 pp</b>，95% 区间为 [−2.44, −0.12]。</p>
+</article>
+<article class="panel"><header>
+<h3>双路回放中，自动换入使查询 P50 增加约 81 ms，净少答对 3 题</h3>
+<p class="note">另一次独立运行 · batch=2 · 保护 1,024 个近期 token · 每次最多取 3 个事件。相似块可合并，一个事件至多 4 块。</p></header>
+<div class="scroll" tabindex="0" role="region" aria-label="双路 DeltaS 与事件换入的配对结果"><table class=""><caption class="sr">双路 DeltaS 与事件换入的配对结果</caption>
+<thead>
+<tr><th scope="col">范围</th><th scope="col">题量</th><th scope="col">DeltaS</th><th scope="col">DeltaS + Event</th><th scope="col">差值 pp</th><th scope="col">95% 区间</th><th scope="col">独赢 / 独输</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">全部</th><td>2,498</td><td>1,790 · 71.66%</td><td>1,787 · 71.54%</td><td>−0.12</td><td>[−0.60, +0.36]</td><td>18 / 21</td></tr>
+<tr><th scope="row">驱逐前</th><td>725</td><td>566 · 78.07%</td><td>566 · 78.07%</td><td>0.00</td><td>—</td><td>0 / 0</td></tr>
+<tr><th scope="row">驱逐后实际换入</th><td>1,773</td><td>1,224 · 69.04%</td><td>1,221 · 68.87%</td><td>−0.17</td><td>[−0.84, +0.46]</td><td>18 / 21</td></tr>
+</tbody>
+</table></div>
+<p class="note">同一次双路回放中，基线和换入组共享视频轨迹。该轮 DeltaS 基线为 1,790 题，上一轮单流为 1,781 题。两轮结果分别计算。</p>
+<p>自动换入改变了 55 题的选择。全体查询 P50 从 63.83 增至 144.89 ms，P95 从 154.61 增至 233.22 ms。逐题计算时延差再取中位数，增量为 78.96 ms。实际发生换入时，两组 P50 分别为 69.87 和 165.99 ms。换入量中位数为 716 个 token，约 22.38 MiB。</p>
+<details><summary>查看 1,773 道实际换入题的分类表现</summary><div class="inside">
+<div class="scroll" tabindex="0" role="region" aria-label="事件换入的题型细分"><table class=""><caption class="sr">事件换入的题型细分</caption>
+<thead>
+<tr><th scope="col">题型</th><th scope="col">题量</th><th scope="col">DeltaS</th><th scope="col">加 Event</th><th scope="col">差值 pp</th><th scope="col">改选</th><th scope="col">独赢 / 独输</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">物体感知</th><td>256</td><td>76.56%</td><td>76.56%</td><td>0.00</td><td>7</td><td>2 / 2</td></tr>
+<tr><th scope="row">动作感知</th><td>254</td><td>62.60%</td><td>62.99%</td><td>+0.39</td><td>6</td><td>2 / 1</td></tr>
+<tr><th scope="row">片段概括</th><td>223</td><td>84.75%</td><td>84.75%</td><td>0.00</td><td>2</td><td>1 / 1</td></tr>
+<tr><th scope="row">文字理解</th><td>218</td><td>68.35%</td><td>68.35%</td><td>0.00</td><td>11</td><td>4 / 4</td></tr>
+<tr><th scope="row">属性感知</th><td>209</td><td>73.68%</td><td>73.68%</td><td>0.00</td><td>11</td><td>4 / 4</td></tr>
+<tr><th scope="row">空间理解</th><td>192</td><td>63.02%</td><td>61.46%</td><td>−1.56</td><td>7</td><td>1 / 4</td></tr>
+<tr><th scope="row">计数</th><td>128</td><td>33.59%</td><td>32.81%</td><td>−0.78</td><td>1</td><td>0 / 1</td></tr>
+<tr><th scope="row">事件理解</th><td>114</td><td>70.18%</td><td>69.30%</td><td>−0.88</td><td>2</td><td>0 / 1</td></tr>
+<tr><th scope="row">因果推理</th><td>102</td><td>77.45%</td><td>78.43%</td><td>+0.98</td><td>3</td><td>2 / 1</td></tr>
+<tr><th scope="row">前瞻推理</th><td>77</td><td>70.13%</td><td>70.13%</td><td>0.00</td><td>5</td><td>2 / 2</td></tr>
+</tbody>
+</table></div></div>
+</details>
+<details><summary>查看单卡 1、2、4、8 路批处理测试</summary><div class="inside">
+<div class="scroll" tabindex="0" role="region" aria-label="同一组 10 条视频的批量对照"><table class=""><caption class="sr">同一组 10 条视频的批量对照</caption>
+<thead>
+<tr><th scope="col">批量</th><th scope="col">耗时 s</th><th scope="col">采样帧/秒</th><th scope="col">GPU GiB</th><th scope="col">DeltaS</th><th scope="col">加 Event</th><th scope="col">实际分批</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">1</th><td>253.92</td><td>11.37</td><td>9.59</td><td>78%</td><td>76%</td><td>1 × 10</td></tr>
+<tr class="focusrow"><th scope="row">2</th><td>242.03</td><td>11.92</td><td>9.90</td><td>76%</td><td>74%</td><td>2 × 5</td></tr>
+<tr><th scope="row">4</th><td>252.31</td><td>11.44</td><td>10.65</td><td>76%</td><td>76%</td><td>4 + 4 + 2</td></tr>
+<tr><th scope="row">8</th><td>275.91</td><td>10.46</td><td>12.44</td><td>76%</td><td>76%</td><td>8 + 2</td></tr>
+</tbody>
+</table></div>
+<p class="note">同一组 10 个视频共 50 题。视觉编码和不同问题的作答仍有串行部分，批量表示联合接入语言模型的视频路数。短测中批量 2 的吞吐最高，未测得硬件并发上限。</p>
+<p>完整双路运行分 250 批，耗时 18,125.3 秒，吞吐为 13.83 采样帧/秒。GPU 活跃分配与预留峰值分别为 9.91 和 10.27 GiB，单视频 CPU 归档峰值为 1.939 GiB。</p></div>
+</details>
+</article>
+<div class="cols">
+<article class="panel"><header>
+<h3>六档窗口的全体准确率</h3>
+<p class="note">576 × 320 · 每帧 182 token · 2,498 题</p></header><div class="legend"><span><i class="dot" style="--color:#4e5fc3"></i>Recent</span><span><i class="dot" style="--color:#007d70"></i>Reset</span></div><svg class="lineplot" viewBox="0 0 528 237" role="img" aria-label="StreamingBench 全体 2498 题在各窗口的准确率"><path d="M48 194.0H486" stroke="#dee5ef" stroke-dasharray="3 3"/><text x="38.00" y="198.00" text-anchor="end" class="" fill="#617185">76%</text><path d="M48 138.0H486" stroke="#dee5ef" stroke-dasharray="3 3"/><text x="38.00" y="142.00" text-anchor="end" class="" fill="#617185">78%</text><path d="M48 82.0H486" stroke="#dee5ef" stroke-dasharray="3 3"/><text x="38.00" y="86.00" text-anchor="end" class="" fill="#617185">80%</text><path d="M48 26.0H486" stroke="#dee5ef" stroke-dasharray="3 3"/><text x="38.00" y="30.00" text-anchor="end" class="" fill="#617185">82%</text><text x="48.00" y="220.00" text-anchor="middle" class="" fill="#617185">2s</text><text x="135.60" y="220.00" text-anchor="middle" class="" fill="#617185">5s</text><text x="223.20" y="220.00" text-anchor="middle" class="" fill="#617185">11s</text><text x="310.80" y="220.00" text-anchor="middle" class="" fill="#617185">22s</text><text x="398.40" y="220.00" text-anchor="middle" class="" fill="#617185">44s</text><text x="486.00" y="220.00" text-anchor="middle" class="" fill="#617185">90s</text><polyline points="48.0,145.3 135.6,93.8 223.2,94.9 310.8,74.7 398.4,72.5 486.0,94.9" fill="none" stroke="#4e5fc3" stroke-width="3" stroke-linejoin="round"/><circle cx="48.0" cy="145.28000000000014" r="5" stroke="white" stroke-width="2" fill="#4e5fc3"><title>Recent · 2s · 77.74%</title></circle><text x="48.00" y="133.28" text-anchor="middle" class="point" fill="#4e5fc3">77.74</text><circle cx="135.6" cy="93.76000000000005" r="5" stroke="white" stroke-width="2" fill="#4e5fc3"><title>Recent · 5s · 79.58%</title></circle><text x="135.60" y="81.76" text-anchor="middle" class="point" fill="#4e5fc3">79.58</text><circle cx="223.2" cy="94.87999999999982" r="5" stroke="white" stroke-width="2" fill="#4e5fc3"><title>Recent · 11s · 79.54%</title></circle><text x="223.20" y="82.88" text-anchor="middle" class="point" fill="#4e5fc3">79.54</text><circle cx="310.8" cy="74.71999999999986" r="5" stroke="white" stroke-width="2" fill="#4e5fc3"><title>Recent · 22s · 80.26%</title></circle><text x="310.80" y="62.72" text-anchor="middle" class="point" fill="#4e5fc3">80.26</text><circle cx="398.4" cy="72.4799999999999" r="5" stroke="white" stroke-width="2" fill="#4e5fc3"><title>Recent · 44s · 80.34%</title></circle><text x="398.40" y="60.48" text-anchor="middle" class="point" fill="#4e5fc3">80.34</text><circle cx="486.0" cy="94.87999999999982" r="5" stroke="white" stroke-width="2" fill="#4e5fc3"><title>Recent · 90s · 79.54%</title></circle><text x="486.00" y="82.88" text-anchor="middle" class="point" fill="#4e5fc3">79.54</text><polyline points="48.0,150.9 135.6,120.6 223.2,121.8 310.8,105.0 398.4,134.1 486.0,155.4" fill="none" stroke="#007d70" stroke-width="3" stroke-linejoin="round"/><circle cx="48.0" cy="150.87999999999982" r="5" stroke="white" stroke-width="2" fill="#007d70"><title>Reset · 2s · 77.54%</title></circle><text x="48.00" y="171.88" text-anchor="middle" class="point" fill="#007d70">77.54</text><circle cx="135.6" cy="120.63999999999987" r="5" stroke="white" stroke-width="2" fill="#007d70"><title>Reset · 5s · 78.62%</title></circle><text x="135.60" y="141.64" text-anchor="middle" class="point" fill="#007d70">78.62</text><circle cx="223.2" cy="121.76000000000005" r="5" stroke="white" stroke-width="2" fill="#007d70"><title>Reset · 11s · 78.58%</title></circle><text x="223.20" y="142.76" text-anchor="middle" class="point" fill="#007d70">78.58</text><circle cx="310.8" cy="104.95999999999981" r="5" stroke="white" stroke-width="2" fill="#007d70"><title>Reset · 22s · 79.18%</title></circle><text x="310.80" y="125.96" text-anchor="middle" class="point" fill="#007d70">79.18</text><circle cx="398.4" cy="134.07999999999998" r="5" stroke="white" stroke-width="2" fill="#007d70"><title>Reset · 44s · 78.14%</title></circle><text x="398.40" y="155.08" text-anchor="middle" class="point" fill="#007d70">78.14</text><circle cx="486.0" cy="155.36000000000013" r="5" stroke="white" stroke-width="2" fill="#007d70"><title>Reset · 90s · 77.38%</title></circle><text x="486.00" y="176.36" text-anchor="middle" class="point" fill="#007d70">77.38</text></svg>
+<p class="note">纵轴显示 76% 至 82%。Recent 沿用 GDN，Reset 只用当前窗口重算。仅提供题目和选项时为 50.96%。</p>
+</article>
+<article class="panel"><header>
+<h3>短窗之外确有历史的 2,249 题</h3></header><div class="bigstat">78.84% <span class="mini">→</span> 78.84%</div>
+<p>Recent 从 11 秒改为 90 秒，新增答对 132 题，同时失去 132 题。净差为 0.00 pp，95% 区间为 [−1.52, +1.41]。</p>
+<h4>只用窗口重算的结果</h4>
+<p>Reset 从 77.72% 变为 76.39%。其中，回溯题提高 2.48 pp，当前场景题降低 1.97 pp。回溯题只有 323 道，区间仍包含零。</p>
+<p class="note">这轮高分辨率实验累计 26.62 小时，GPU 峰值 12.42 GiB。跨轮还改变了帧数预算和推理流程，无法单独归因于分辨率。</p>
+</article></div>
+<details><summary>展开六档窗口及回溯题的配对统计</summary><div class="inside">
+<div class="scroll" tabindex="0" role="region" aria-label="六档窗口准确率与重算对照"><table class=""><caption class="sr">六档窗口准确率与重算对照</caption>
+<thead>
+<tr><th scope="col">预算</th><th scope="col">秒</th><th scope="col">Recent %</th><th scope="col">Reset %</th><th scope="col">窗外有历史</th><th scope="col">Reset 本窗 → 90 秒 %</th><th scope="col">差值 pp</th><th scope="col">95% 区间</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">512</th><td>2</td><td>77.74</td><td>77.54</td><td>2479</td><td>77.53 → 77.37</td><td>−0.16</td><td>[−1.98, +1.62]</td></tr>
+<tr><th scope="row">1,024</th><td>5</td><td>79.58</td><td>78.62</td><td>2405</td><td>78.42 → 77.13</td><td>−1.29</td><td>[−3.01, +0.38]</td></tr>
+<tr><th scope="row">2,048</th><td>11</td><td>79.54</td><td>78.58</td><td>2249</td><td>77.72 → 76.39</td><td>−1.33</td><td>[−3.06, +0.40]</td></tr>
+<tr><th scope="row">4,096</th><td>22</td><td>80.26</td><td>79.18</td><td>2019</td><td>77.32 → 75.09</td><td>−2.23</td><td>[−3.75, −0.74]</td></tr>
+<tr><th scope="row">8,192</th><td>44</td><td>80.34</td><td>78.14</td><td>1987</td><td>75.79 → 74.84</td><td>−0.96</td><td>[−2.27, +0.30]</td></tr>
+<tr><th scope="row">16,384</th><td>90</td><td>79.54</td><td>77.38</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+</tbody>
+</table></div>
+<p class="note">左侧两列准确率按全部 2,498 题计算，右侧对比只含本窗口外有更早历史的提问。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="时间线索类别的配对对照"><table class=""><caption class="sr">时间线索类别的配对对照</caption>
+<thead>
+<tr><th scope="col">11 秒 → 90 秒，Reset</th><th scope="col">题量</th><th scope="col">准确率</th><th scope="col">差值 pp</th><th scope="col">95% 区间</th><th scope="col">独赢 / 独输</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">回溯题 Prior</th><td>323</td><td>77.71% → 80.19%</td><td>+2.48</td><td>[−1.92, +6.50]</td><td>28 / 20</td></tr>
+<tr><th scope="row">当前场景 Concurrent</th><td>1,926</td><td>77.73% → 75.75%</td><td>−1.97</td><td>[−3.92, −0.10]</td><td>124 / 162</td></tr>
+</tbody>
+</table></div></div>
+</details>
+<details><summary>查看 10 类问题在六档窗口中的表现</summary><div class="inside">
+<h4>Reset · 各窗口准确率（%）</h4>
+<div class="scroll" tabindex="0" role="region" aria-label="StreamingBench Reset 题型细分"><table class=""><caption class="sr">StreamingBench Reset 题型细分</caption>
+<thead>
+<tr><th scope="col">题型</th><th scope="col">题量</th><th scope="col">2 秒</th><th scope="col">5 秒</th><th scope="col">11 秒</th><th scope="col">22 秒</th><th scope="col">44 秒</th><th scope="col">90 秒</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">动作感知</th><td>352</td><td>79.26</td><td>80.68</td><td>82.67</td><td>78.69</td><td>76.99</td><td>74.15</td></tr>
+<tr><th scope="row">属性感知</th><td>311</td><td>84.89</td><td>85.53</td><td>83.60</td><td>82.32</td><td>81.35</td><td>80.71</td></tr>
+<tr><th scope="row">因果推理</th><td>128</td><td>72.66</td><td>77.34</td><td>81.25</td><td>82.03</td><td>81.25</td><td>83.59</td></tr>
+<tr><th scope="row">片段概括</th><td>317</td><td>88.01</td><td>91.17</td><td>90.85</td><td>91.48</td><td>90.54</td><td>88.64</td></tr>
+<tr><th scope="row">计数</th><td>188</td><td>46.28</td><td>41.49</td><td>35.11</td><td>42.02</td><td>39.89</td><td>43.09</td></tr>
+<tr><th scope="row">事件理解</th><td>158</td><td>73.42</td><td>76.58</td><td>83.54</td><td>84.18</td><td>80.38</td><td>78.48</td></tr>
+<tr><th scope="row">物体感知</th><td>369</td><td>82.38</td><td>81.84</td><td>82.38</td><td>84.82</td><td>85.09</td><td>84.82</td></tr>
+<tr><th scope="row">前瞻推理</th><td>108</td><td>76.85</td><td>77.78</td><td>83.33</td><td>80.56</td><td>75.93</td><td>75.93</td></tr>
+<tr><th scope="row">空间理解</th><td>246</td><td>75.20</td><td>76.02</td><td>70.33</td><td>71.14</td><td>72.76</td><td>69.92</td></tr>
+<tr><th scope="row">文字理解</th><td>321</td><td>76.95</td><td>79.13</td><td>79.44</td><td>81.93</td><td>81.00</td><td>81.31</td></tr>
+</tbody>
+</table></div>
+<h4>Recent · 各窗口准确率（%）</h4>
+<div class="scroll" tabindex="0" role="region" aria-label="StreamingBench Recent 题型细分"><table class=""><caption class="sr">StreamingBench Recent 题型细分</caption>
+<thead>
+<tr><th scope="col">题型</th><th scope="col">题量</th><th scope="col">2 秒</th><th scope="col">5 秒</th><th scope="col">11 秒</th><th scope="col">22 秒</th><th scope="col">44 秒</th><th scope="col">90 秒</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">动作感知</th><td>352</td><td>76.99</td><td>80.40</td><td>78.41</td><td>78.69</td><td>77.56</td><td>76.70</td></tr>
+<tr><th scope="row">属性感知</th><td>311</td><td>85.21</td><td>86.50</td><td>85.85</td><td>85.53</td><td>85.85</td><td>83.60</td></tr>
+<tr><th scope="row">因果推理</th><td>128</td><td>80.47</td><td>82.81</td><td>84.38</td><td>83.59</td><td>83.59</td><td>84.38</td></tr>
+<tr><th scope="row">片段概括</th><td>317</td><td>84.86</td><td>88.33</td><td>91.17</td><td>89.91</td><td>89.27</td><td>88.64</td></tr>
+<tr><th scope="row">计数</th><td>188</td><td>43.62</td><td>43.62</td><td>43.09</td><td>45.21</td><td>47.34</td><td>49.47</td></tr>
+<tr><th scope="row">事件理解</th><td>158</td><td>77.85</td><td>82.28</td><td>82.91</td><td>82.91</td><td>81.65</td><td>80.38</td></tr>
+<tr><th scope="row">物体感知</th><td>369</td><td>82.38</td><td>83.74</td><td>84.55</td><td>85.64</td><td>87.26</td><td>86.45</td></tr>
+<tr><th scope="row">前瞻推理</th><td>108</td><td>75.00</td><td>79.63</td><td>78.70</td><td>81.48</td><td>78.70</td><td>77.78</td></tr>
+<tr><th scope="row">空间理解</th><td>246</td><td>77.64</td><td>74.39</td><td>73.98</td><td>73.17</td><td>72.76</td><td>72.36</td></tr>
+<tr><th scope="row">文字理解</th><td>321</td><td>78.82</td><td>81.00</td><td>79.75</td><td>84.11</td><td>85.05</td><td>83.18</td></tr>
+</tbody>
+</table></div>
+<p class="note">同一批 2,498 题，采样率为每秒一帧。分组得分用于观察差异，未做多重比较校正。</p></div>
+</details>
+<article class="panel"><header>
+<h3>真实问答和受控色卡给出了不同的结果</h3></header><div class="cols"><div class="box">
+<h4>真实题 · 实际换入 2,238 题</h4>
+<p>11 秒 Recent 为 <b>78.82%</b>，自动检索为 <b>77.61%</b>，随机换入为 78.02%。自动检索比随机低 0.40 pp，95% 区间为 [−1.47, +0.76]。</p>
+<p class="note">这轮在最近 90 秒中检索完全移出的两帧块。StreamingBench 实时视觉理解缺少逐题证据区间，无法直接判定是否找对历史。</p></div><div class="box">
+<h4>独立色卡 · 500 次干预</h4>
+<p>短窗正确率为 <b>26.20%</b>，自动检索为 54.60%，强制换入正确色卡后达到 <b>97.40%</b>。固定 GDN 和其余 KV，只改换入色卡的颜色，490 次改变选择。</p>
+<p class="note">463 次原题答对且改选为新颜色。这个干预说明模型能够利用色卡 KV，真实视频中能否找到并理解关键细节仍需单独验证。</p></div></div>
+<details><summary>查看检索、删块和色卡对照</summary><div class="inside">
+<div class="scroll" tabindex="0" role="region" aria-label="实际换入与删块实验"><table class=""><caption class="sr">实际换入与删块实验</caption>
+<thead>
+<tr><th scope="col">真实题方法</th><th scope="col">准确率</th><th scope="col">对照</th><th scope="col">差值 pp</th><th scope="col">95% 区间</th><th scope="col">独赢 / 独输</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">检索换入</th><td>77.61%</td><td>Recent 78.82%</td><td>−1.21</td><td>[−2.48, +0.13]</td><td>98 / 125</td></tr>
+<tr><th scope="row">恢复 90 秒 KV</th><td>78.42%</td><td>Recent 78.82%</td><td>−0.40</td><td>[−1.78, +0.99]</td><td>114 / 123</td></tr>
+<tr><th scope="row">裁帧不换入</th><td>78.06%</td><td>Recent 78.82%</td><td>−0.76</td><td>[−1.82, +0.27]</td><td>60 / 77</td></tr>
+<tr><th scope="row">检索换入</th><td>77.61%</td><td>只裁帧 78.06%</td><td>−0.45</td><td>[−1.65, +0.93]</td><td>93 / 103</td></tr>
+<tr><th scope="row">扩容后删检索块</th><td>78.73%</td><td>删随机块 78.73%</td><td>0.00</td><td>[−0.84, +0.76]</td><td>38 / 38</td></tr>
+</tbody>
+</table></div>
+<p class="note">短窗错误、扩容后答对的 114 题中，检索救回 54.39%，随机救回 45.61%。该子集按实验结果筛选，仅作诊断。固定幸存 KV，加入检索块后 235 题改选，正确选项与最强干扰项的 logit 差平均变化 −0.1696。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="受控色卡实验"><table class=""><caption class="sr">受控色卡实验</caption>
+<thead>
+<tr><th scope="col">色卡场景</th><th scope="col">样本数</th><th scope="col">基线正确率</th><th scope="col">干预正确率</th><th scope="col">差值 pp</th><th scope="col">95% 区间</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">短窗 → 强制换入</th><td>500</td><td>26.20%</td><td>97.40%</td><td>+71.20</td><td>[+67.00, +75.20]</td></tr>
+<tr><th scope="row">漏检后强制替换末位</th><td>285</td><td>21.75%</td><td>96.84%</td><td>+75.09</td><td>[+69.82, +80.00]</td></tr>
+<tr><th scope="row">命中时短窗 → 检索</th><td>215</td><td>24.65%</td><td>98.14%</td><td>+73.49</td><td>[+67.44, +79.53]</td></tr>
+</tbody>
+</table></div>
+<p class="note">自动检索命中 215/500（43.00%），随机命中 33.20%。色卡单独可见时答对 100%，全片重算为 93.80%，随机换入为 54.20%。自然命中的 215 次中，改色后有 205 次原题答对且跟随新颜色。</p></div>
+</details>
+</article>
+</section>
+<section id="spool" class="chapter"><div class="eyebrow"><b>04</b><i></i>SPOOL  /  GDN 状态重建</div>
+<h2>线段树加快了重建，直接沿用状态仍更省资源</h2>
+<p class="sub">StreamingBench 阶段快照 · 198 个视频，990 题，128 帧容量，每两帧为一块。三种流式策略各观测到 35,654 次满窗淘汰。</p>
+<article class="panel"><header>
+<h3>128 帧窗口的计算与显存开销</h3></header>
+<div class="scroll" tabindex="0" role="region" aria-label="128 帧双帧块 Spool 对照"><table><caption class="sr">128 帧双帧块 Spool 对照</caption>
+<thead>
+<tr><th scope="col">模式</th><th scope="col">正确数</th><th scope="col">准确率</th><th scope="col">平均 KL</th><th scope="col">接入 P50 / P95 (ms)</th><th scope="col">查询 P50 / P95 (ms)</th><th scope="col">峰值 GiB</th><th scope="col">累计回放 s</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">recompute</th><td>691</td><td>69.80%</td><td>0</td><td>—</td><td>1,163 / ≈13,240</td><td>10.27</td><td>2330</td></tr>
+<tr><th scope="row">carry</th><td>727</td><td>73.43%</td><td>2.213</td><td>61.55 / 73.36</td><td>67.55 / 249.20</td><td>9.644</td><td>3140</td></tr>
+<tr><th scope="row">scan</th><td>727</td><td>73.43%</td><td>2.355</td><td>186.30 / 225.70</td><td>66.69 / 80.21</td><td>12.69</td><td>8331</td></tr>
+<tr><th scope="row">tree</th><td>729</td><td>73.64%</td><td>2.356</td><td>135.90 / 177.00</td><td>66.50 / 79.29</td><td>15.65</td><td>6609</td></tr>
+</tbody>
+</table></div>
+<p class="note">接入按满窗后的每个双帧块统计。查询从提问到首个 token 得分返回，重算组包含窗口前向。平均 KL 以窗口重算的输出分布为参照。累计回放是离线处理视频流和提问的总时间，不含共享的视觉预处理。</p>
+<p class="take"><b>相对顺序重建</b>，线段树把接入 P50 从 186.3 降至 135.9 ms，降低 27.1%。<b>相对直接沿用状态</b>，它多答对 2 题，接入时间约为 2.21 倍，峰值显存增加约 6.01 GiB。</p>
+<p>每次提问时重算窗口的查询中位数为 1,163 ms，约为树重建方案的 17.5 倍。按需重算省去了持续维护视频状态的成本，所以本轮累计回放时间更短。四种策略都计分 990 题，离线流程没有因回答慢而跳过提问。</p>
+</article>
+<div class="cols">
+<article class="panel"><header>
+<h3>为什么树摘要能占用近 12 GiB？</h3></header>
+<p>模型有 24 个 GDN 层，每层 32 个 value head。每个头保存两张 128 × 128 的 BF16 矩阵，一个树节点合计 48 MiB。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="同帧数不同分块的树摘要开销"><table class=""><caption class="sr">同帧数不同分块的树摘要开销</caption>
+<thead>
+<tr><th scope="col">128 帧分块</th><th scope="col">叶节点</th><th scope="col">总节点</th><th scope="col">摘要 GiB</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">每块 1 帧</th><td>128</td><td>255</td><td>11.953</td></tr>
+<tr><th scope="row">每块 2 帧</th><td>64</td><td>127</td><td>5.953</td></tr>
+</tbody>
+</table></div>
+<p class="note">双帧槽位下，叶节点本身占 3 GiB，额外内部节点约 2.95 GiB。单帧和双帧表格来自不同测试批次，整卡峰值还包含权重、KV 与临时张量。</p>
+</article>
+<article class="panel"><header>
+<h3>重算与沿用状态，差距何时出现？</h3></header>
+<p>另一份 206 个视频、1,030 题的诊断快照中，Carry 独赢 74 题、独输 39 题，净增 3.40 pp，95% 区间为 [+1.26, +5.53]。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="按过期历史量分组的 Carry 与窗口重算差异"><table class=""><caption class="sr">按过期历史量分组的 Carry 与窗口重算差异</caption>
+<thead>
+<tr><th scope="col">淘汰量</th><th scope="col">题量</th><th scope="col">独赢 / 独输</th><th scope="col">净差 pp</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">未淘汰</th><td>328</td><td>3 / 3</td><td>0.00</td></tr>
+<tr><th scope="row">0 至 1 窗</th><td>254</td><td>28 / 11</td><td>+6.69</td></tr>
+<tr><th scope="row">1 至 2 窗</th><td>204</td><td>24 / 14</td><td>+4.90</td></tr>
+<tr><th scope="row">超过 2 窗</th><td>244</td><td>19 / 11</td><td>+3.28</td></tr>
+</tbody>
+</table></div>
+<p class="note">重算只看可见窗口。Carry 的递归状态可能保留更早信息，现有配对结果无法单独确定分差的原因。这组数据与 990 题快照有重叠。</p>
+</article></div>
+<details><summary>早期窗口扫描、分阶段性能及小样本问答</summary><div class="inside">
+<h4>单帧成块 · 相同的 10 道长视频问题</h4>
+<div class="scroll" tabindex="0" role="region" aria-label="单帧块 3、64、128 帧下的五组策略"><table><caption class="sr">单帧块 3、64、128 帧下的五组策略</caption>
+<thead>
+<tr><th scope="col">帧</th><th scope="col">模式</th><th scope="col">答对</th><th scope="col">接入 P50</th><th scope="col">接入 P95</th><th scope="col">查询 P50</th><th scope="col">查询 P95</th><th scope="col">峰值 GiB</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">3</th><td>recompute</td><td>6/10</td><td>—</td><td>—</td><td>229.11</td><td>10033.92</td><td>8.91</td></tr>
+<tr><th scope="row">3</th><td>carry</td><td>9/10</td><td>58.56</td><td>65.06</td><td>61.80</td><td>220.81</td><td>8.85</td></tr>
+<tr><th scope="row">3</th><td>scan</td><td>8/10</td><td>93.68</td><td>119.07</td><td>60.78</td><td>221.74</td><td>9.10</td></tr>
+<tr><th scope="row">3</th><td>tree</td><td>8/10</td><td>99.29</td><td>127.06</td><td>61.44</td><td>10003.88</td><td>9.23</td></tr>
+<tr><th scope="row">3</th><td>tree_fill</td><td>8/10</td><td>100.55</td><td>128.58</td><td>61.42</td><td>231.31</td><td>9.19</td></tr>
+<tr><th scope="row">64</th><td>recompute</td><td>7/10</td><td>—</td><td>—</td><td>787.70</td><td>13906.23</td><td>9.49</td></tr>
+<tr><th scope="row">64</th><td>carry</td><td>8/10</td><td>59.02</td><td>71.39</td><td>61.91</td><td>73.44</td><td>9.04</td></tr>
+<tr><th scope="row">64</th><td>scan</td><td>8/10</td><td>165.26</td><td>221.61</td><td>61.38</td><td>72.29</td><td>12.13</td></tr>
+<tr><th scope="row">64</th><td>tree</td><td>8/10</td><td>116.04</td><td>151.70</td><td>61.92</td><td>84.37</td><td>15.09</td></tr>
+<tr><th scope="row">64</th><td>tree_fill</td><td>8/10</td><td>117.19</td><td>119.08</td><td>61.66</td><td>62.77</td><td>15.08</td></tr>
+<tr><th scope="row">128</th><td>recompute</td><td>9/10</td><td>—</td><td>—</td><td>1359.83</td><td>13598.94</td><td>10.14</td></tr>
+<tr><th scope="row">128</th><td>carry</td><td>7/10</td><td>59.71</td><td>60.70</td><td>66.15</td><td>88.72</td><td>9.25</td></tr>
+<tr><th scope="row">128</th><td>scan</td><td>7/10</td><td>240.60</td><td>254.62</td><td>62.72</td><td>68.57</td><td>15.34</td></tr>
+<tr><th scope="row">128</th><td>tree</td><td>7/10</td><td>120.76</td><td>124.04</td><td>62.84</td><td>66.40</td><td>21.29</td></tr>
+<tr><th scope="row">128</th><td>tree_fill</td><td>7/10</td><td>122.69</td><td>124.52</td><td>63.09</td><td>63.79</td><td>21.27</td></tr>
+</tbody>
+</table></div>
+<p class="note">接入和查询均为 ms。仅 10 题时 P95 对极端值很敏感。128 帧下 tree_fill 相比 tree 节约约 17 MiB 峰值，接入中位数上升约 1.93 ms。当前 DynamicCache 支持填洞，缺少论文的分页尾部回收机制，后续实验暂缓 KV Filling。</p>
+<h4>P0 · 重建与完整接入成本</h4>
+<div class="scroll" tabindex="0" role="region" aria-label="P0 同一段视频的阶段耗时"><table><caption class="sr">P0 同一段视频的阶段耗时</caption>
+<thead>
+<tr><th scope="col">窗口（单帧块）</th><th scope="col">重建 ms：scan / tree</th><th scope="col">接入 ms：scan / tree</th><th scope="col">额外摘要 MiB</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">3</th><td>2.703 / 2.691</td><td>93.782 / 98.271</td><td>96</td></tr>
+<tr><th scope="row">8</th><td>8.620 / 3.927</td><td>99.771 / 103.759</td><td>336</td></tr>
+<tr><th scope="row">16</th><td>17.896 / 5.091</td><td>108.441 / 107.613</td><td>720</td></tr>
+<tr><th scope="row">32</th><td>36.773 / 6.233</td><td>129.510 / 112.537</td><td>1488</td></tr>
+</tbody>
+</table></div>
+<p class="note">额外摘要列表示 tree 相对 scan 的额外显存。树的构造和维护也消耗时间，这批测试从 16 块起观察到整块接入净收益。</p>
+<h4>3 帧窗口 · 早期问答测试</h4>
+<div class="scroll" tabindex="0" role="region" aria-label="不同小样本批次的答对数"><table><caption class="sr">不同小样本批次的答对数</caption>
+<thead>
+<tr><th scope="col">独立测试批次</th><th scope="col">recompute</th><th scope="col">carry</th><th scope="col">scan</th><th scope="col">tree</th><th scope="col">tree_fill</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">前 5 题</th><td>3/5</td><td>3/5</td><td>4/5</td><td>4/5</td><td>4/5</td></tr>
+<tr><th scope="row">种子 7，20 视频</th><td>10/20</td><td>10/20</td><td>11/20</td><td>12/20</td><td>12/20</td></tr>
+<tr><th scope="row">100 视频计划，第 0 分片</th><td>8/10</td><td>9/10</td><td>8/10</td><td>8/10</td><td>8/10</td></tr>
+</tbody>
+</table></div>
+<p class="note">各批次可能重叠，独立列示，未合并计分。</p></div>
+</details>
+<details><summary>数值正确性、RoPE 平移与容量检查</summary><div class="inside"><ul class="bullet">
+<li>CPU 小模型五种模式首选 token 都是 28。tree_fill 与 tree 的最大绝对差为 4.47 × 10⁻⁸。4B 单视频测试首选 token 相同，最大绝对差为 0.28125。</li>
+<li>4B 逐层 GDN 诊断中，摘要相对 FP32 参考的最大相对误差为 0.256%，相对 FLA 内核为 0.395%。累计 BF16 摘要相对内核最坏为 0.518%。</li>
+<li>固定 Q/K/V 的 40 次注意力排列比较中，原顺序重复调用最坏相对误差为 0，置换时 BF16 为 5.49 × 10⁻⁴，FP32 为 1.99 × 10⁻⁷。强制平移时首次差异出现在块 1、第 3 层的 key，value 当时一致。</li>
+<li>单帧成块容量检查完成第 129 块及一次查询，峰值 21.11 GiB。其中树摘要约 11.95 GiB，全注意力 KV 约 264 MiB。独立 10 题扫描的最大峰值为 21.29 GiB。</li>
+</ul></div>
+</details>
+</section>
+<section id="about" class="chapter"><div class="eyebrow"><b>05</b><i></i>实验说明  /  复现</div>
+<h2>哪些结论可以复用？</h2>
+<p class="sub">实验运行在单张 RTX 3090 上。Qwen3.5-4B 含 24 层 GDN 与 8 层全注意力。GDN 递归状态、区间摘要和全注意力 KV 的用途与存储方式各不相同。</p>
+<article class="panel"><header>
+<h3>三条实验路线</h3></header><div class="steps"><div><strong>Spool · 重建递归状态</strong>淘汰块后，从固定前缀出发组合保留块的仿射摘要。Scan 逐块处理，Tree 复用区间结果。历史上下文仍会影响已生成的摘要、卷积与 KV。</div><div><strong>DeltaS · 选择常驻 KV</strong>持续更新 GDN，依据各层状态的相对变化量和时间桶分配常驻位置。前缀与近期帧受保护，较早的部分 token 也可能留下。</div><div><strong>Event · 查询时换入</strong>将驱逐的 KV 存入主存。用第一全注意力层 RoPE 前的题干 Q 和历史 K 做余弦排序，补回缺失行，保留原始 RoPE 相位，按时序排列。查询使用独立副本，主流的 GDN 状态保持不变。</div></div>
+</article>
+<article class="panel"><header>
+<h3>如何读这些数字</h3></header><ul class="bullet">
+<li><b>样本范围。</b> OVO-S 发布版 L2 展开后有 540 次提问。证据结束距提问超过 11 秒的有 154 题。本轮只计其中超过 90 秒的 77 题，覆盖 36 个视频、35,766 个采样帧。报告未把完整 154 题协议列为已完成实验。</li>
+<li><b>任务口径。</b> 按问题时间截断，奇数秒只接入已到达的帧。对各题有效选项的首 token 得分取最大值。主实验使用 576 × 320、每帧 182 token。不同分辨率、批量和题集的准确率不能直接相减来估算算法增益。</li>
+<li><b>时延口径。</b> 换入组计入常驻缓存上的首次问答、候选选择、主存至显存传输及二次问答。数据未计入在线排队和网络。GPU 峰值是 PyTorch 活跃分配，未测并发上限。</li>
+<li><b>不确定性。</b> pp 表示百分点。OVO-S 的配对差先按题目对齐，再以视频为单位重采样 2,000 次。仅有几题独赢时，区间可能靠近或卡在零。多档 K 和分组结论用于探索，未校正多重比较。</li>
+<li><b>外推边界。</b> 本项目将论文方法迁移到 4B 模型、3090 和当前回放协议。标注区间覆盖包括帧边界 token，哪怕只恢复一个 token 也计为新命中。Oracle 模式使用人工证据时间，真实在线系统无法预先获得。</li>
+</ul>
+</article>
+<article class="panel"><header>
+<h3>下一轮优先验证检索质量</h3></header>
+<p>90 帧下，自动检索与随机换入都答对 52 题。按标注换入答对 56 题，增加了 4 道正确答案。已有结果给出了改进检索的理由，样本量仍不足以确定稳定增益。</p><ol class="bullet">
+<li>在固定题集和窗口下，对比当前平均 Q/K、逐 token 最大相似度、分头与多层检索，并用多个随机种子估计随机基线波动。</li>
+<li>补齐 K=6 的随机和标注对照，同时按实际传输 token 数比较，检查新增证据能否抵消原有证据损失。</li>
+<li>在独立题集复核超过 600 秒的增益，区分题型、来源与记忆距离的影响。</li>
+</ol>
+</article>
+<details><summary>查看命令、实验版本与资料链接</summary><div class="inside">
+<p>在已有的 qwen35-tf-fla 环境内执行，读取 OVO-S 标注需要 pyarrow。命令使用本地模型和数据路径，OVO-S 的 study 入口可自动补齐所需视频。以下命令用于分别复现各阶段。</p>
+<pre><code># OVO-S   36 个视频 / 77 题
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_ovos.sh study
+bash scripts/run_ovos.sh study report
+cat results/ovos-deltas/report.txt
+
+# StreamingBench   历史依赖与色卡
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_history.sh
+
+# 单路选择策略与双路事件换入
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_deltas.sh qa --budget 8192 --out results/deltas-8k
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_deltas.sh event-qa --budget 8192 --batch 2 --out results/event-8k-b2-full
+
+# Spool   长视频窗口与多任务回放
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_window_sweep.sh
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_full_stream.sh
+python scripts/snapshot_stream.py results/full-stream-core</code></pre>
+<p>数据来自项目服务器的运行摘要与 2026 年 12 月 10 日的 Spool 快照。本页按已报告的汇总数整理。用 OVO-S 发布版标注核对了题量和分组，并验证了各方法正确数和配对净差的一致性。未取得完整逐题输出，未重跑 GPU 推理或重新估计置信区间。首页方格依配对记录还原计数，不代表原始题号顺序。</p>
+<p><a href="https://github.com/a827883170-sudo/acc-qwen3.6/tree/30c3e505ba1a07725f99b88987848cbea152952f">研究代码 30c3e50</a>　<a href="https://github.com/a827883170-sudo/acc-qwen3.6/blob/30c3e505ba1a07725f99b88987848cbea152952f/reports/spool-validation-2026-12-10.html">Spool 阶段报告</a>　<a href="https://arxiv.org/abs/2611.23228">Spool 论文</a>　<a href="https://arxiv.org/abs/2609.27470">DeltaS 论文</a></p>
+<p><a href="https://huggingface.co/datasets/mjuicem/StreamingBench">StreamingBench 数据卡</a>　<a href="https://github.com/InternLM/OVO-S-Bench">OVO-S-Bench 项目</a>　<a href="https://modelscope.cn/datasets/JoeLeelyf/OVO-S-Bench">OVO-S-Bench 数据集</a></p></div>
+</details>
+</section></main><footer class="wrap foot"><span>Qwen3.5-4B　/　流式视频推理实验　·　2026.12.16</span><a href="#top">返回顶部 ↑</a></footer>
+<script>
+const rows=[
+ [
+  "窗口帧数",
+  "预算token",
+  "计分题数",
+  "方法",
+  "正确题数",
+  "准确率%",
+  "证据覆盖%",
+  "新命中%",
+  "证据移出%",
+  "平均换入token",
+  "H2D_MiB",
+  "查询P50_ms",
+  "查询P95_ms",
+  "窗口整体GPU峰值_GiB",
+  "单轨迹CPU归档峰值_GiB"
+ ],
+ [
+  90,
+  16384,
+  77,
+  "Recent",
+  46,
+  59.74,
+  0,
+  0,
+  0,
+  0,
+  0,
+  64.7,
+  230.4,
+  10.66,
+  23.67
+ ],
+ [
+  90,
+  16384,
+  77,
+  "DeltaS",
+  51,
+  66.23,
+  19.4,
+  0,
+  0,
+  0,
+  0,
+  63.8,
+  77.2,
+  10.66,
+  23.67
+ ],
+ [
+  90,
+  16384,
+  77,
+  "Recent + Event",
+  48,
+  62.34,
+  2.85,
+  14.29,
+  0,
+  1092,
+  34.1,
+  166.5,
+  335.7,
+  10.66,
+  23.67
+ ],
+ [
+  90,
+  16384,
+  77,
+  "DeltaS + Random",
+  52,
+  67.53,
+  19.33,
+  20.78,
+  0.73,
+  1074.3,
+  33.6,
+  157.3,
+  192.8,
+  10.66,
+  23.67
+ ],
+ [
+  90,
+  16384,
+  77,
+  "DeltaS + Event",
+  52,
+  67.53,
+  21.07,
+  19.48,
+  0.68,
+  1028.6,
+  32.1,
+  159.6,
+  189.3,
+  10.66,
+  23.67
+ ],
+ [
+  90,
+  16384,
+  77,
+  "DeltaS + Oracle",
+  56,
+  72.73,
+  40.66,
+  98.7,
+  0.72,
+  1078.4,
+  33.7,
+  161.1,
+  191.8,
+  10.66,
+  23.67
+ ],
+ [
+  90,
+  16384,
+  77,
+  "Oracle Reset",
+  54,
+  70.13,
+  null,
+  null,
+  null,
+  null,
+  null,
+  3272.7,
+  3306.6,
+  10.66,
+  23.67
+ ],
+ [
+  11,
+  2048,
+  77,
+  "Recent",
+  43,
+  55.84,
+  0,
+  0,
+  0,
+  0,
+  0,
+  61.3,
+  75.2,
+  9.16,
+  24.11
+ ],
+ [
+  11,
+  2048,
+  77,
+  "DeltaS",
+  49,
+  63.64,
+  1.05,
+  0,
+  0,
+  0,
+  0,
+  61.4,
+  80.8,
+  9.16,
+  24.11
+ ],
+ [
+  11,
+  2048,
+  77,
+  "Recent + Event",
+  51,
+  66.23,
+  2.84,
+  12.99,
+  0,
+  1092,
+  34.1,
+  145.1,
+  175.4,
+  9.16,
+  24.11
+ ],
+ [
+  11,
+  2048,
+  77,
+  "DeltaS + Random",
+  48,
+  62.34,
+  0.51,
+  16.88,
+  1.05,
+  1079,
+  33.7,
+  139.5,
+  175.1,
+  9.16,
+  24.11
+ ],
+ [
+  11,
+  2048,
+  77,
+  "DeltaS + Event",
+  54,
+  70.13,
+  2.84,
+  12.99,
+  0.55,
+  808.4,
+  25.3,
+  139.5,
+  322.1,
+  9.16,
+  24.11
+ ],
+ [
+  11,
+  2048,
+  77,
+  "DeltaS + Oracle",
+  57,
+  74.03,
+  23.7,
+  100,
+  0.94,
+  1081.4,
+  33.8,
+  142.4,
+  195.6,
+  9.16,
+  24.11
+ ],
+ [
+  11,
+  2048,
+  77,
+  "Oracle Reset",
+  53,
+  68.83,
+  null,
+  null,
+  null,
+  null,
+  null,
+  428.6,
+  454.5,
+  9.16,
+  24.11
+ ],
+ [
+  44,
+  8192,
+  77,
+  "Recent",
+  45,
+  58.44,
+  0,
+  0,
+  0,
+  0,
+  0,
+  62.8,
+  74.8,
+  9.73,
+  23.92
+ ],
+ [
+  44,
+  8192,
+  77,
+  "DeltaS",
+  50,
+  64.94,
+  8.85,
+  0,
+  0,
+  0,
+  0,
+  62.7,
+  70.8,
+  9.73,
+  23.92
+ ],
+ [
+  44,
+  8192,
+  77,
+  "Recent + Event",
+  52,
+  67.53,
+  2.85,
+  14.29,
+  0,
+  1092,
+  34.1,
+  153.8,
+  193.0,
+  9.73,
+  23.92
+ ],
+ [
+  44,
+  8192,
+  77,
+  "DeltaS + Random",
+  49,
+  63.64,
+  9.91,
+  25.97,
+  0.47,
+  1079,
+  33.7,
+  149.1,
+  175.3,
+  9.73,
+  23.92
+ ],
+ [
+  44,
+  8192,
+  77,
+  "DeltaS + Event",
+  50,
+  64.94,
+  11.23,
+  18.18,
+  0.43,
+  955.2,
+  29.9,
+  155.9,
+  191.9,
+  9.73,
+  23.92
+ ],
+ [
+  44,
+  8192,
+  77,
+  "DeltaS + Oracle",
+  54,
+  70.13,
+  30.56,
+  100,
+  0.39,
+  1058.9,
+  33.1,
+  149.4,
+  172.5,
+  9.73,
+  23.92
+ ],
+ [
+  44,
+  8192,
+  77,
+  "Oracle Reset",
+  54,
+  70.13,
+  null,
+  null,
+  null,
+  null,
+  null,
+  1478.1,
+  1491.0,
+  9.73,
+  23.92
+ ]
+];
+
+const buttons=[...document.querySelectorAll('[data-window]')];
+const panels=[...document.querySelectorAll('.winpanel')];
+function choose(windowSize){
+  buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.window===windowSize)));
+  panels.forEach(p=>p.hidden=p.id!=='w'+windowSize);
+}
+buttons.forEach((b,i)=>{
+  b.addEventListener('click',()=>choose(b.dataset.window));
+  b.addEventListener('keydown',e=>{
+    if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
+    e.preventDefault();
+    const next=buttons[(i+(e.key==='ArrowRight'?1:buttons.length-1))%buttons.length];
+    next.focus();next.click();
+  });
+});
+choose('90');
+document.documentElement.classList.add('js');
+const links=Array.from(document.querySelectorAll('.links a'));
+const sections=links.map(a=>document.querySelector(a.getAttribute('href')));
+let previous=-1;
+function navigate(){
+  let active=0;
+  sections.forEach((s,i)=>{if(s.getBoundingClientRect().top<135)active=i});
+  if(active===previous)return;
+  links.forEach((a,i)=>i===active?a.setAttribute("aria-current","location"):a.removeAttribute("aria-current"));
+  previous=active;
+}
+window.addEventListener('scroll',navigate,{passive:true});navigate();
+document.getElementById('export').addEventListener('click',()=>{
+ const csv=rows.map(row=>row.map(v=>v==null?'':'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');
+ const blob=new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8;'});
+ const link=document.createElement('a');
+ link.href=URL.createObjectURL(blob);link.download='ovo-s-l2-windows-77.csv';
+ document.body.append(link);link.click();link.remove();
+ setTimeout(()=>URL.revokeObjectURL(link.href),1500);
+});
+const explorer=document.querySelector('.explorer');
+const originalNext=explorer.nextElementSibling;
+let opened;
+window.addEventListener('beforeprint',()=>{
+ if(opened)return;
+ explorer.parentElement.append(explorer);
+ opened=[...document.querySelectorAll('details:not([open])')];opened.forEach(d=>d.open=true);
+});
+window.addEventListener('afterprint',()=>{originalNext.before(explorer);(opened||[]).forEach(d=>d.open=false);opened=null});
+document.getElementById('print').addEventListener('click',()=>window.print());
+</script></body></html>
