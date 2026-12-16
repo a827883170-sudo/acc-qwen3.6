@@ -314,7 +314,58 @@ bash scripts/download_lvbench.sh --annotations-only  # 只准备两份标注文�
 bash scripts/download_lvbench.sh --check             # 离线校验标注和视频
 ```
 
-### OVO-S-Bench L2 的 DeltaS 换入实验（本轮推荐）
+### LVBench 上的 DeltaS、Event 和双向 KV 置换
+
+下载完成后，用已有 Qwen3.5-4B 环境运行。需要 Linux、FFmpeg 和本地模型，默认 GPU 6、`$HOME/HERMES/models/Qwen3.5-4B`，可设置 `CUDA_VISIBLE_DEVICES`、`MODEL_DIR` 和 `LVBENCH_DIR`。
+
+```bash
+conda activate qwen35-tf-fla
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_lvbench.sh
+```
+
+默认按视频从短到长跑完 **103 个视频、846 题**。共采样 415,865 帧，每个视频只解码、编码和执行一次 DeltaS 接入。在完整秒末尾逐题独立作答，各题互不可见。开始时检查视频大小，每次处理前复核 CRC32。缺帧或解码失败不会按更短时间计分。单个视频的全部方法和题目通过检查后才写入检查点。重复原命令可续跑，未完成的视频从头开始。不要在同一输出目录混用不同窗口、种子、模型、推理代码或阈值。
+
+```bash
+bash scripts/run_lvbench.sh plan         # 下载中也能按已生成的标注检查文件数量
+bash scripts/run_lvbench.sh --videos 1   # 可选试跑，之后运行全量命令即可复用
+bash scripts/run_lvbench.sh report       # 另开终端，查看已落盘的视频
+cat results/lvbench-w11/report.txt       # 全量结束后复制这份报告
+```
+
+每个视频的逐题预测、选项 logits、换入块、候选方案、耗时和证据重叠保存在 `results/lvbench-w11/videos/`。汇总时未跑完会标为“进行中”，生成 `partial.txt` 和 `partial.json`，全量生成 `report.txt` 和 `report.json`。按长度排序的中途结果可能偏向短视频。
+
+**实验条件** 576×320、1 FPS、182 token/帧、2 帧/块、4 个 DeltaS 时间桶，seed 7。默认 W11 对应 2048 token 上限，扣除前缀后按整帧取容量。保护前缀和最近 5 帧，其余位置可以来自任意历史时刻。W11 表示容量相当于 11 帧，只有 `reset_recent` 限定为连续的最后 11 帧。CPU 保留被淘汰的完整注意力 KV。按每 token 32 KiB 估算，最长视频的归档约 46.6 GiB，另需给视觉嵌入、索引和系统留内存。一次处理一个视频。
+
+| 计分分支 | 干预方式 |
+| --- | --- |
+| `deltas` | 原有 DeltaS，不换入，沿用 GDN 状态 |
+| `random` | 随机选 3 个可恢复的历史块，按原 DeltaS 优先级换出 |
+| `event` | 原版 DeltaS + Event，固定换入检索前 3 块，按原优先级换出 |
+| `forced` | 固定相同的前 3 块，优先换出与问题相关性低的常驻 KV |
+| `matched` | 与 `bidir` 换入完全相同的块，仍按原优先级换出 |
+| `bidir` | 同时比较换入与换出，选 0 至 3 块，允许拒绝 |
+| `oracle` | 用标注时间优先选能补回参考区间的块，数量不足时用原排序补到 3 块 |
+| `text` | 只给题目和选项 |
+| `reset_recent` | 仅用最近 W 帧从头计算 |
+| `reset_random`、`reset_oracle` | 从头计算，最近 W−6 帧相同，前 6 帧分别来自 3 个随机历史块或参考区间块。参考块不足时用随机块补齐 |
+
+**双向决策** 沿用 OVO-S 实验中第一个全注意力层的 RoPE 前题干 Q 与块均值 K 余弦相似度。检索只在存在已卸载 KV 的完整两帧块中排名，未更改候选顺序。给 GPU 常驻 KV 也按所属块计算同一种分数。对原排名的前 1、2、3 块各自从同一份缓存规划一次，保留候选已常驻的部分。其余可替换的常驻行按问题相关性由低到高移出，同分沿用 DeltaS 优先级。只为实际缺失的 KV 行计费。
+
+```text
+净收益(k) = 换入行的分数总和 − 换出行的分数总和 − margin × 实际换入行数
+净收益(0) = 0
+```
+
+取净收益最高的方案，同分优先少换。默认 `--margin 0.01` 是预设的每行余弦分差门槛，未按 LVBench 正确率调参。拒绝时复用首次答案，省去 KV 回传和第二次前向，仍需计算排序与决策。接受时只回传缺失的 KV，按原绝对位置合并到独立的问答缓存中。视频主缓存、GDN 和卷积状态保持不变。所有流式分支共用同一次接入与首次问答，只有标注对照使用参考时间选块。独立重算组清空 GDN、卷积及 KV，使用连续位置，避免旧状态泄露。
+
+**如何读结果**
+
+- `reset_random → reset_oracle` 和 `reset_recent → reset_oracle` 检验同等帧数下，提供指定历史片段能否提高答对率。`deltas → oracle` 检验固定流式状态时恢复相关 KV 的潜力。标注只给时间范围，抽样不保证包含答案。
+- `deltas → event` 和 `random → event` 分别检验原版换入相对不换、随机换入的效果。`event → bidir` 检验整体新策略。`forced → bidir` 固定按问题换出的规则，检验允许少换或不换的作用。`matched → bidir` 固定实际换入量，检验换出对象的作用。
+- W11 的 6 帧可交换空间可能被 3 个完整历史块占满，此时两种换出规则没有选择余地。报告列出实际换出对象不同的题数。可用 `bash scripts/run_lvbench.sh --window 44` 或 `--window 90` 单独检查更大容量，分别对应 8192 和 16384 token 上限。每个窗口需要独立接入全片。
+- 准确率差用百分点，按视频配对重采样 2000 次计算 95% 区间。优先看全量结果，按时间间隔分组和多组比较属于探索性分析。覆盖与移出是参考区间内 KV 行占比的逐题均值，新命中表示补回至少一行参考 KV 的题占比。查询耗时含该分支所需的共享首次前向、排序、决策、传输和再答，独立重算组含重算，不含视频解码、视觉编码和流式接入。GPU 峰值为所有分支的整体 peak allocated，CPU 归档仅统计 KV 内容。
+
+### OVO-S-Bench L2 的 DeltaS 换入实验
 
 本轮检验同一道题上，扩大 GPU KV 容量是否会增加历史换入的准确率收益。使用 [ModelScope 发布版](https://modelscope.cn/datasets/JoeLeelyf/OVO-S-Bench) L2 中证据结束距提问严格超过 90 秒的全部 77 题。36 个视频约 19.85 GiB，原有 57 个视频中的对应文件可直接复用。只做本轮实验时无需另下其余视频。
 
