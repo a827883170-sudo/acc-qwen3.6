@@ -291,6 +291,29 @@ bash scripts/run_history.sh
 
 报告的 Δ 为后者减前者的准确率百分点差，区间按视频聚类配对重采样。各分组区间未经多重检验校正。窗口上限限定了可检索范围，CPU KV 只保留该范围及页边界。缩小 `--short` 时需给 `--topk` 个两帧块与至少一帧近期信息留出空间。
 
+### LVBench 长时记忆子集下载（103 个视频，846 题）
+
+在 Linux 上用 Python 3.8+ 和 curl 即可准备数据，无需 GPU、模型权重或 Hugging Face 登录。
+
+```bash
+bash scripts/download_lvbench.sh
+```
+
+默认目录为 `$HOME/jiasu/LVBench`。也可通过 `LVBENCH_DIR` 或 `--dataset /path/to/LVBench` 指定。首次下载约 57.58 GiB，建议预留 **65 GiB** 可用空间。使用 [LVBench 官方标注](https://huggingface.co/datasets/zai-org/LVBench) 和 [lmms-eval 的视频分包](https://huggingface.co/datasets/lmms-eval/LVBench/tree/main/video_chunks)，请遵守原数据集的学术研究使用条件。可通过 `HF_ENDPOINT` 指定兼容固定版本下载的镜像。
+
+从视频末尾提问，以标注时长向下取整到秒。参考区间长度为 1 至 60 秒，结束距提问严格超过 90 秒，其中 765 题超过 600 秒。这是项目自定义的流式回放子集，时间范围来自标注。脚本只准备数据，不执行推理。
+
+- `annotations/lvbench-846.jsonl` 包含题目、四个选项、答案、视频文件名、提问时间及证据区间。用 `key` 与 `uid` 关联原始标注。
+- `annotations/lvbench-846.csv` 是之前筛选的固定清单，下载时校验题号与文件摘要。
+- `videos/<key>.mp4` 保存 103 个视频。全部视频分布在 14 个分包中，脚本逐包下载至 `.lvbench-cache/`，核对 SHA-256 和 ZIP 文件目录，按大小和 CRC32 校验解压内容，成功后清理该临时包。最终视频约 57.71 GiB。
+
+中断后重复同一命令可续传。已通过校验的视频会跳过。如已有视频校验失败，脚本会停下并打印路径，将该文件移出后重跑即可。离线校验会读完整个视频目录，不逐帧解码。
+
+```bash
+bash scripts/download_lvbench.sh --annotations-only  # 只准备两份标注文件
+bash scripts/download_lvbench.sh --check             # 离线校验标注和视频
+```
+
 ### OVO-S-Bench L2 的 DeltaS 换入实验（本轮推荐）
 
 本轮检验同一道题上，扩大 GPU KV 容量是否会增加历史换入的准确率收益。使用 [ModelScope 发布版](https://modelscope.cn/datasets/JoeLeelyf/OVO-S-Bench) L2 中证据结束距提问严格超过 90 秒的全部 77 题。36 个视频约 19.85 GiB，原有 57 个视频中的对应文件可直接复用。只做本轮实验时无需另下其余视频。
