@@ -314,6 +314,21 @@ bash scripts/download_lvbench.sh --annotations-only  # 只准备两份标注文�
 bash scripts/download_lvbench.sh --check             # 离线校验标注和视频
 ```
 
+### 视频下载期间的纯文本对照与换入分析
+
+下面的实验都不下载或解码视频。输出写到 `results/memory-probe/`，原有评测目录只读。
+
+```bash
+conda activate qwen35-tf-fla
+bash scripts/run_memory_probe.sh audit    # 仅 CPU，读取上轮三个窗口的逐题检查点
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_memory_probe.sh ovos     # 含 audit，再做 216 次纯文本问答
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_memory_probe.sh lvbench  # 仅需已下载的标注，3384 次纯文本问答
+```
+
+- `audit` 和 `ovos` 读取 `results/ovos-deltas`，可用 `--study` 更改路径。需要该次评测的 manifest 和三个窗口的完整逐题 JSON。分别统计不同选项数的准确率，以及 Event 新增或移出标注区间 KV 时，相对 DeltaS 的答对、答错变化。D/E 事后上限逐题挑两者中答对的一个，只衡量在原版 K=3 与不换之间选择的潜力。标注重叠和答对同时发生仍不足以证明因果。
+- `ovos` 使用原评测的本地模型路径。`lvbench` 使用与正式评测相同的 `LVBENCH_DIR` 和 `MODEL_DIR` 默认值。两者都清空视觉输入和历史状态，保留原题及选项，逐题循环轮换选项。每个答案在每个位置出现一次，预测字母映射回原选项后计分。先对每题的各个顺序取均值，再对题目等权平均，避免四选一被重复加权。选项文字完全相同的题另列去重敏感性结果，原始全量分数照常保留。
+- 查看 `audit.txt`、`ovos.txt` 或 `lvbench.txt`。两份纯文本实验还保存逐题 JSON。`ovos` 仅用原始顺序的文本答案与视频答案配对，95% 区间按视频聚类重采样。轮换结果反映对选项顺序的敏感性。Recent 在完整视频上接入，仍可通过 GDN 保留较早的信息。
+
 ### LVBench 上的 DeltaS、Event 和双向 KV 置换
 
 下载完成后，用已有 Qwen3.5-4B 环境运行。需要 Linux、FFmpeg 和本地模型，默认 GPU 6、`$HOME/HERMES/models/Qwen3.5-4B`，可设置 `CUDA_VISIBLE_DEVICES`、`MODEL_DIR` 和 `LVBENCH_DIR`。
