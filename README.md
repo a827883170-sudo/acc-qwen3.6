@@ -1,3 +1,7 @@
+### [流式视频的长期记忆 · 阶段研究报告（2026-12-17）](reports/video-memory-2026-12-17.html)
+
+下载单文件 HTML 后可离线阅读。切换 KV 预算，比较 66 与 182 token/帧的容量，查看 DeltaS 和事件换入在 StreamingBench 与 OVO-S 上的准确率、查询成本和证据覆盖。含两套纯文本对照、LVBench 双向置换的验证进度、三档窗口 CSV 导出和打印版。
+
 ### [流式视频的长期记忆 · 实验报告（2026-12-16）](reports/streaming-memory-2026-12-16.html)
 
 汇总 Qwen3.5-4B 在单张 RTX 3090 上的 Spool、DeltaS 与历史 KV 换入实验。下载 HTML 后用浏览器打开，可切换 OVO-S 的 11、44、90 帧窗口，导出七种方法的对照数据，也可查看 StreamingBench 结果和复现命令。
