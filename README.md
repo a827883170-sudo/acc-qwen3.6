@@ -392,6 +392,37 @@ python scripts/compare_lvbench_windows.py results/lvbench-w11 results/lvbench-w9
 - W11 的 6 帧可交换空间可能被 3 个完整历史块占满，此时两种换出规则没有选择余地。报告列出实际换出对象不同的题数。可用 `bash scripts/run_lvbench.sh --window 44` 或 `--window 90` 单独检查更大容量，分别对应 8192 和 16384 token 上限。每个窗口需要独立接入全片。
 - 准确率差用百分点，按视频配对重采样 2000 次计算 95% 区间。优先看全量结果，按时间间隔分组和多组比较属于探索性分析。覆盖与移出是参考区间内 KV 行占比的逐题均值，新命中表示补回至少一行参考 KV 的题占比。查询耗时含该分支所需的共享首次前向、排序、决策、传输和再答，独立重算组含重算，不含视频解码、视觉编码和流式接入。GPU 峰值为所有分支的整体 peak allocated，CPU 归档仅统计 KV 内容。
 
+### LVBench 实验 A · 16K 常驻，回答时缩小 KV 窗口
+
+目标是检验固定流式状态和历史块时，缩小问题可见的 Full Attention KV 能否提高准确率。默认读取已完成的 `results/lvbench-w90/manifest.json` 和全部 `videos/*.json`，按题冻结原 W90 Oracle 的 3 个块编号，包括原实验按分数补齐的块。旧答案只供复核。W90 检查点不含模型状态，需从原视频恢复一次 DeltaS 轨迹，八组共享该轨迹。在项目根目录运行全量实验。
+
+```bash
+conda activate qwen35-tf-fla
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_lvbench_answer.sh
+```
+
+| 操作 | 命令 |
+|---|---|
+| 只检查参考结果、标注和媒体文件大小 | `bash scripts/run_lvbench_answer.sh plan` |
+| 可选，先跑最短的一个视频，重复全量命令时自动跳过已完成视频 | `bash scripts/run_lvbench_answer.sh --videos 1` |
+| 另开终端查看已落盘的配对数据 | `bash scripts/run_lvbench_answer.sh report` |
+| 查看完整可复制报告 | `cat results/lvbench-answer-a/report.txt` |
+
+默认模型来自 W90 清单。支持 `MODEL_DIR`、`LVBENCH_DIR`、`--model`、`--dataset`、`--reference` 和 `--out`。结果与原实验分开保存，每个视频原子写入，配置不符时拒绝混用。中途汇总生成 `partial.txt` 和 `partial.json`，全部完成生成 `report.txt` 和 `report.json`。视频由短到长处理，阶段结果有长度偏差。
+
+| 回答预算 | 问题前实际 KV 行数（含 3 个前缀 token） | 仅用驻留 KV | 固定 Oracle 块 |
+|---|---:|---|---|
+| 16K | 16,383 | A0 | A1 |
+| 8K | 8,011 | A5 | A2 |
+| 4K | 4,007 | A6 | A3 |
+| 2K | 2,005 | A7 | A4 |
+
+- 所有分支保护前缀和最后 5 帧。Oracle 组再固定 3 个完整双帧块，已驻留行去重，仅恢复缺失行。其余位置按同一份 DeltaS 优先级从高到低填满。两列各自从小到大严格嵌套。行数按每帧 182 token 取整，DeltaS 仍可保留部分帧。
+- 回答使用独立的 GDN 和卷积状态副本。直接按原时间顺序收集已旋转的 K 和对应 V，沿用同一问题位置，不压缩 RoPE 坐标，不重算历史。每题轮换各组执行顺序。A0、A1 分别复核旧 W90 的 DeltaS、Oracle 预测，另核对 A1 的 KV 计数。若差异较多，请先核对模型、运行版本与接入轨迹。
+- 主比较为 A1→A4。用 A0→A7 观察仅裁剪的影响，用 (A4−A7)−(A1−A0) 检查小窗口是否放大换入收益。固定的块未必覆盖所有参考行，因此另报实际新增且四档标注区间 KV 完全相同的子集。逐题等权，按整段视频配对重采样 4,000 次，给出 95% 区间。其他预算和分组为探索性分析，未做多重比较校正。
+- 准备耗时含问题编码、选行、状态复制、必要回传与组装，查询耗时再加一次前向至取得选项分数。视频接入和预先确定的块检索不计入查询，不可直接当作在线检索时延。分支 KV 大小只统计问题前的全注意力张量，主流仍常驻 16K。GPU 峰值为各视频运行全程的最大已分配显存。
+- 利用预先知道的块编号，CPU 对已卸载 KV 仅长期留存所选行。报告的预选归档大小不含视觉嵌入、临时页或索引，也不能外推到未知问题的在线归档。此实验测量给定历史块的回答效果，不评估自动检索。
+
 ### OVO-S-Bench L2 的 DeltaS 换入实验
 
 本轮检验同一道题上，扩大 GPU KV 容量是否会增加历史换入的准确率收益。使用 [ModelScope 发布版](https://modelscope.cn/datasets/JoeLeelyf/OVO-S-Bench) L2 中证据结束距提问严格超过 90 秒的全部 77 题。36 个视频约 19.85 GiB，原有 57 个视频中的对应文件可直接复用。只做本轮实验时无需另下其余视频。
