@@ -353,6 +353,14 @@ cat results/lvbench-w11/report.txt       # 全量结束后复制这份报告
 
 每个视频的逐题预测、选项 logits、换入块、候选方案、耗时和证据重叠保存在 `results/lvbench-w11/videos/`。汇总时未跑完会标为“进行中”，生成 `partial.txt` 和 `partial.json`，全量生成 `report.txt` 和 `report.json`。按长度排序的中途结果可能偏向短视频。
 
+W11 和 W90 都完成后，在仓库根目录运行逐题配对分析。脚本仅用 Python 标准库读取两组 `manifest.json` 和 `videos/*.json`，无需 GPU 或原视频，不修改检查点。
+
+```bash
+python scripts/compare_lvbench_windows.py results/lvbench-w11 results/lvbench-w90
+```
+
+使用默认目录时可省略两个路径。脚本按题号对齐 103 个视频的 846 题，按视频聚类重采样 4000 次，报告准确率和各方法相对增益的变化、两窗使用相同历史 6 帧的重算对照、检索命中与查询时延差。同视频其他题的 Top-3 对照仅统计与本题参考区间的时间重叠。
+
 **实验条件** 576×320、1 FPS、182 token/帧、2 帧/块、4 个 DeltaS 时间桶，seed 7。默认 W11 对应 2048 token 上限，扣除前缀后按整帧取容量。保护前缀和最近 5 帧，其余位置可以来自任意历史时刻。W11 表示容量相当于 11 帧，只有 `reset_recent` 限定为连续的最后 11 帧。CPU 保留被淘汰的完整注意力 KV。按每 token 32 KiB 估算，最长视频的归档约 46.6 GiB，另需给视觉嵌入、索引和系统留内存。一次处理一个视频。
 
 | 计分分支 | 干预方式 |
