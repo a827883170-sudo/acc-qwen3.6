@@ -548,6 +548,32 @@ cat results/lvbench-p0-prune/report.txt
 
 先看 `full → query_swap` 判断裁剪的净效果，再看 `random_swap → query_swap` 和 `deltas_swap → query_swap` 判断题干排序的贡献。分数只近似相关性。区间跨零时，不能据此认定提升或等效。各分支的补回量相同，裁剪可缩小回答 KV，但不会减少这次换入的数据传输。报告计时含独立缓存组装、回传、问题编码和一次前向，不含视频接入、探测、排序及选行规划。主流 W90 始终驻留。CPU 归档只留预先选定的块，不能据此估计在线全历史存储开销。
 
+### LVBench P0 · 一次回放执行 C6、C7 和 C8
+
+完整 P0 已跑完时，保留原始视频和 `results/lvbench-p0/` 下的 `manifest.json`、`videos/`、`scores/`。新入口读取原 native 检查点，单独写入 `results/lvbench-p0-expand/`。默认包含 C6，无需另跑 `prune`。
+
+```bash
+conda activate qwen35-tf-fla
+CUDA_VISIBLE_DEVICES=6 bash scripts/run_lvbench_p0.sh expand
+cat results/lvbench-p0-expand/report.txt
+```
+
+| 场景 | 命令 |
+|---|---|
+| 只校验原 P0、标注与视频大小，查看 RAM 估计 | `bash scripts/run_lvbench_p0.sh expand plan` |
+| 先验证一条视频的全部 K，再去掉视频数限制续跑 | `CUDA_VISIBLE_DEVICES=6 bash scripts/run_lvbench_p0.sh expand --videos 1` |
+| 单独的 C6 已经在跑或已完成，只执行 C7 和 C8 | `CUDA_VISIBLE_DEVICES=6 bash scripts/run_lvbench_p0.sh expand --skip-prune` |
+| 另开终端汇总已完成视频 | `bash scripts/run_lvbench_p0.sh expand report` |
+
+原 P0 的非默认路径用 `--reference` 指定。支持 `--dataset`、`--model` 和 `--out`。按视频原子保存，重复相同命令即可跳过已校验的检查点。改变 `--skip-prune`、模型、代码或参考结果需另设输出目录。中途汇总写入 `partial.txt/json`，最终写入 `report.txt/json`，报告时自定义路径需带 `--out`。先完成的多为短视频。各组汇总只使用所有分支均已完成的视频。
+
+- **C6** 固定原 P0 的 Top24 和题干分数，复测上述 13 个分支。主比较为 `full → query_swap`。若本次排名与旧 Top24 顺序一致，复用 C7 的 Multi24 回答，否则单独组装原 Top24。驻留分支共享。
+- **C7** 每题执行一次新的驻留探测，使用与原 P0 相同的 Multi 首、中、末层排序。取同一排名的前 24、36、48、64、96、128、192 块。每档完整保留 W90 并补回缺失行，固定原始 RoPE 和问题位置。每档对比同块数随机 `random` 及同补回行数随机 `volume`，后者在边界块截断。两种随机对照共享逐题固定的乱序列表，各档嵌套。使用当前回放的 Multi24 作基准，报告相对旧 P0 的排名集合变化和改选。主比较预设为 Multi24 → Multi96，另列相邻档、各档相对 24、随机对照的配对差和按视频重采样 4,000 次的 95% 区间。
+- **C8** 单独用中间全注意力层（4B 的 L19）在 K=24、96 选块并实际作答，检验原 C3 中较高的新命中率能否带来准确率提升。选层参考过同一批数据，结果属探索性。
+- **解读** 新命中要求补回至少一行标注时间段 KV。相邻 K 的新增命中指前一档零命中、当前档有命中的题数。报告列出样本最高准确率对应的全部 K、相邻档净增益、逐题时延差中位数和平均额外回传量。JSON 另含每增加 100 ms 和 100 MiB 的准确率变化，时延增量非正时不计算时延比值。区间未校正多重比较，跨零不证明饱和。一次试验中观察到的最高点不能确定总体最优 K。
+- **资源与计时** 使用完整 native CPU 归档，按上轮最长视频约需 46.13 GiB，另留解码、视觉嵌入、映射和系统内存。Top192 最多新增 69,888 行，回答前最多 86,271 行。4B 每题最多回传 2,184 MiB，分批暂存每批最多 4,096 行（128 MiB）。回答 KV 最多约 2.63 GiB，GPU 还需容纳模型、主流、索引和临时张量。各分支依次运行，独立复制 GDN 和卷积状态。分支峰值为该次组装与回答期间 PyTorch 分配峰值，整轮峰值也含接入和探测。
+- **时延口径** H2D 计同步 KV 数据复制，组装含选行、缓存构建、回传和问题编码。全注意力时间由 CUDA 事件累计，含投影和缓存更新，已计入问题前向。Multi 总时延逐题累加探测、排序和组装回答，驻留无需探测，均不含视频接入。C6 不计离线选行规划，随机对照及 C8 不计检索。原版 P0 与新入口的回传和计时方式有差异，宜在本轮内比较。
+
 ### OVO-S-Bench L2 的 DeltaS 换入实验
 
 本轮检验同一道题上，扩大 GPU KV 容量是否会增加历史换入的准确率收益。使用 [ModelScope 发布版](https://modelscope.cn/datasets/JoeLeelyf/OVO-S-Bench) L2 中证据结束距提问严格超过 90 秒的全部 77 题。36 个视频约 19.85 GiB，原有 57 个视频中的对应文件可直接复用。只做本轮实验时无需另下其余视频。
