@@ -122,6 +122,22 @@ class ExpandTest(unittest.TestCase):
                 capture_output=True,
                 env=dict(os.environ, PYTHON_BIN=sys.executable, PYTHONPATH=""),
             )
+            subprocess.run(
+                [sys.executable, str(HERE / "diagnose_p0_budget.py"), tmp],
+                check=True,
+                capture_output=True,
+                env=dict(os.environ, PYTHONPATH=""),
+            )
+            diagnostic = json.loads((root / "budget-diagnostic.json").read_text())
+            self.assertEqual(diagnostic["questions"], 1)
+            self.assertEqual(
+                diagnostic["paired"]["multi24→multi96"],
+                result["comparisons"]["multi24→multi96"],
+            )
+            self.assertEqual(
+                diagnostic["paired"]["full→query_swap"],
+                result["comparisons"]["full→query_swap"],
+            )
             cfg["prune"] = False
             row["c6"] = {}
             row["blocks"] = []
