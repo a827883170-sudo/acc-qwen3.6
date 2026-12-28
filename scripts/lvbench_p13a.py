@@ -12,16 +12,26 @@ import lvbench
 import lvbench_data
 import lvbench_p12 as p12
 from lvbench_p13a_report import STUDY, atomic, audit, report, validate
+from lvbench_p13a_views import TAILS, ablations
 
 
 def manifest(args, groups, prior):
     cfg = p12.manifest(args, groups, prior)
-    for name in ("lvbench_p13a.py", "lvbench_p13a_eval.py", "lvbench_p13a_report.py"):
+    for name in (
+        "lvbench_p13a.py",
+        "lvbench_p13a_eval.py",
+        "lvbench_p13a_report.py",
+        "lvbench_p13a_views.py",
+    ):
         cfg["code"][name] = lvbench_data.sha256(lvbench.HERE / name)
     for k in ("arms", "eviction_at_query", "budget", "window"):
         cfg.pop(k)
     cfg.update(
-        study=STUDY, online=not args.frozen_only, widths=[44], stream_rows=cfg["small"]
+        study=STUDY,
+        tail_frames=[0, *TAILS],
+        online=not args.frozen_only,
+        widths=[44],
+        stream_rows=cfg["small"],
     )
     cfg["fingerprint"] = p12.fingerprint(cfg)
     return cfg
@@ -109,7 +119,7 @@ def main():
     p.add_argument(
         "action", choices=("audit", "plan", "run", "report"), nargs="?", default="run"
     )
-    p.add_argument("--out", type=Path, default=Path("results/lvbench-p13a"))
+    p.add_argument("--out", type=Path, default=Path("results/lvbench-p13a-e0"))
     p.add_argument("--previous", type=Path, default=Path("results/lvbench-p12"))
     p.add_argument(
         "--frozen-only",
@@ -175,13 +185,15 @@ def main():
     print(
         f"P1-3A {len(selected)} videos · {sum(map(len, selected))} questions · {args.out}"
     )
+    count = (16 if cfg["online"] else 14) + len(ablations(cfg["online"]))
+    print(f"{count} views · E0, G0, recent frames {cfg['tail_frames']}")
     if cfg["online"]:
         size = (max(g[0]["at"] for g in selected) * 182 + 3 - cfg["small"]) * 32768
         print(
-            f"16 views. Largest native CPU archive {size / 2**30:.2f} GiB plus retained controls, indices and frames."
+            f"Largest native CPU archive {size / 2**30:.2f} GiB plus retained controls, indices and frames."
         )
     else:
-        print("14 views. Frozen control only.")
+        print("Frozen controls only.")
     if args.action == "plan":
         return
     args.out.mkdir(parents=True, exist_ok=True)

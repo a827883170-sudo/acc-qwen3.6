@@ -16,6 +16,7 @@ from lvbench_p1_eval import region_means, spatial_order
 from lvbench_p12_eval import History
 from lvbench_p12_eval import Study as Parent
 from lvbench_p12_policy import CAP, FRAME, SINK, SMALL, digest, protected
+from lvbench_p13a_views import PREFIX, TAILS, encode_target, target_view
 from lvbench_spatial import plan
 from memory_index import capture, grouped
 from memory_rank import best
@@ -169,11 +170,18 @@ class Study(Parent):
         offset = int(frames[-1][1].max()) + 1
         targets = [r["targets"][44] for r in ref["records"]]
         recent = set(range(SINK)) | set(range(clock - SMALL + SINK, clock))
+        # Also retain the full last 40 frames from D, even when no longer resident.
         wanted = recent.union(*targets)
         streams = {}
         hot = {}
         rows = [
-            dict(**q, modes={}, own={}, target_hash=digest(c))
+            dict(
+                **q,
+                modes={},
+                own={},
+                target_hash=digest(c),
+                target_gaps=encode_target(c),
+            )
             for q, c in zip(items, targets, strict=True)
         ]
         stats = {}
@@ -211,7 +219,16 @@ class Study(Parent):
                     mark_peak()
                     v.update(query_ms=ms + v["answer_ms"], retrieval_ms=ms, probe=pred)
                     row["modes"][s + "self"] = v
-                    row["own"][s] = {"blocks": blocks, "ids": c}
+                    row["own"][s] = {
+                        "blocks": blocks,
+                        "ids": c,
+                        "target_gaps": encode_target(c),
+                    }
+                    # Own targets may be outside the frozen archive. Answer before shrink.
+                    only = self.read(streams[s], row, offset, target_view(c, clock))
+                    mark_peak()
+                    only.update(retrieval_ms=ms, query_ms=ms + only["answer_ms"])
+                    row["modes"]["Eself-" + s] = only
                 del keys, bank
                 h.shrink(wanted)
             print(
@@ -237,6 +254,7 @@ class Study(Parent):
                 mark_peak()
                 return value
 
+            evidence = target_view(c, clock)
             for s in "DR":
                 row["modes"][s + "0"] = answer(s, s, sorted(hot[s]))
                 row["modes"][s + "full"] = answer(s, s, sorted(hot[s] | c))
@@ -244,6 +262,13 @@ class Study(Parent):
                 for g in "DR":
                     for m in "DR":
                         row["modes"][s + g + m] = answer(s, g, masks[m])
+                    row["modes"][f"E0-{s}{g}"] = answer(s, g, evidence)
+                # Keep the original question position and the terminal GDN/conv states.
+                row["modes"]["G0-" + s] = answer(s, s, PREFIX)
+            for n in TAILS:
+                ids = target_view(c, clock, n)
+                for s in "DR":
+                    row["modes"][f"T{n}-{s}"] = answer(s, s, ids)
             print(
                 f"  {j + 1}/{len(rows)} {row['question_id']} · {len(row['modes'])} 分支"
             )
@@ -251,5 +276,11 @@ class Study(Parent):
             "records": rows,
             "stats": stats,
             "peak_bytes": peak,
+            "kv_row_bytes": sum(
+                x[0, :, 0].numel() * x.element_size()
+                for layer in streams["R"][0].cache.layers
+                if hasattr(layer, "keys")
+                for x in (layer.keys, layer.values)
+            ),
             "hot": {s: sorted(hot[s]) for s in "DR"},
         }

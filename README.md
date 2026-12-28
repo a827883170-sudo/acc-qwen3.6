@@ -659,7 +659,7 @@ B7–B9 共用一次分块的 FP32 因果注意力计算，包含问题自身可
 bash scripts/run_lvbench_p13a.sh audit
 ```
 
-结果在 `results/lvbench-p13a/audit.txt` 和 `audit.json`。可用 `--previous` 指定 P1-2 目录。这里的同一历史目标指相同的绝对行号集合。两个接入轨迹生成的 K、V、GDN 以及与历史目标重叠的行数都可能不同。
+结果在 `results/lvbench-p13a-e0/audit.txt` 和 `audit.json`。可用 `--previous` 指定 P1-2 目录。这里的同一历史目标指相同的绝对行号集合。两个接入轨迹生成的 K、V、GDN 以及与历史目标重叠的行数都可能不同。
 
 第二步在 GPU 上独立接入两个小窗口并做干预。默认使用 P1-1 的 `results/lvbench-p1-spatial` 冻结目标，独立检索分支只使用各自的缓存和索引。每个视频解码及编码一次，顺序接入两次，按视频保存并续跑。
 
@@ -667,15 +667,20 @@ bash scripts/run_lvbench_p13a.sh audit
 conda activate qwen35-tf-fla
 bash scripts/run_lvbench_p13a.sh plan
 CUDA_VISIBLE_DEVICES=6 bash scripts/run_lvbench_p13a.sh
-cat results/lvbench-p13a/report.txt
+cat results/lvbench-p13a-e0/report.txt
 ```
 
+- 新版写入 `results/lvbench-p13a-e0`，可用原命令断点续跑。旧版 16 分支检查点缺少新增分支所需的 KV 张量，无法直接补算。旧报告仍可用 `bash scripts/run_lvbench_p13a.sh report --out results/lvbench-p13a` 查看。
 - 可先加 `--videos 1`，去掉后继续全量。运行时可用 `bash scripts/run_lvbench_p13a.sh report` 查看已完成视频的结果。未完成时写入 `partial.txt/json`。
-- 每条流常驻 7,935 行，主档为 Top96 双帧块、每帧 44 行。默认 16 个分支。单条最长视频的原始历史 KV 约 46.4 GiB，另需留出视觉嵌入、索引、映射和交叉对照的内存。首条流独立检索完仅留干预所需 KV，再启动第二条流。
-- 主存不足时用 `--frozen-only --out results/lvbench-p13a-frozen` 运行 14 个冻结对照。此模式不测试独立检索。切换模式需分开目录。自定义旧目录用 `--reference`，模型及视频路径沿用 P1-2 的参数。
+- 每条流常驻 7,935 行，主档为 Top96 双帧块、每帧 44 行。默认 34 个分支。单条最长视频的原始历史 KV 约 46.4 GiB，另需留出视觉嵌入、索引、映射和交叉对照的内存。首条流独立检索完仅留干预所需 KV，再启动第二条流。
+- 主存不足时用 `--frozen-only --out results/lvbench-p13a-e0-frozen` 运行 30 个冻结对照。此模式不测试独立检索。切换模式需分开目录。自定义旧目录用 `--reference`，模型及视频路径沿用 P1-2 的参数。
 
 | 读数 | 实验问题 |
 |---|---|
+| E0-DD、E0-DR、E0-RD、E0-RR | 仅含前缀、冻结的 Query96 目标及终态。两字母依次指定 KV 来源和 GDN（含卷积）来源。D 为 DeltaS，R 为 Recent |
+| G0-D、G0-R | 仅有三个前缀位置的 KV，读取对应轨迹的最终 GDN 和卷积状态，无视觉 KV |
+| Eself-D、Eself-R | 独立检索后只读该流选中的目标，与 Dself、Rself 分别共用一次检索。仅默认模式包含 |
+| T1、T5、T10、T20、T40，后缀 -D 或 -R | 以相同来源的 E0 为 0 帧起点，加回真实最近 N 个完整帧，观察连续上下文的边际作用 |
 | D0、R0 与 Dfull、Rfull | 相同 W90 历史目标下能否复现原差距？D 表示 DeltaS，R 表示 Recent |
 | Dself → Rself | 各自用自身轨迹的 Multi 排名和 L19 空间选区，Recent 的优势能否延续？时延计入探测、选区、组装、回传及回答，不含视频接入 |
 | DDD → DDR、RRD → RRR | 完全固定产生 KV 的轨迹和回答前的 GDN，只改变保留哪些行 |
@@ -683,6 +688,11 @@ cat results/lvbench-p13a/report.txt
 | 等长三因素分解 | 依次切换 KV 来源、GDN 与卷积状态来源、保留行集合。对全部六种切换顺序的边际变化取均值，三项加和等于 RRR 减 DDD |
 
 三字母分支共八个组合。第一个字母控制所有 K/V 的生成轨迹，包括召回的 K/V，第二个字母控制回答前 GDN 及卷积缓存，第三个字母控制驻留位置。共同部分保留两侧热集交集和全部冻结目标，差异部分按较少一方的行数，用按题固定种子从较多一侧抽样，维持相同长度并按原时间顺序组装。原始 full 分支未裁剪，可检查抽样的影响。混合轨迹仅用于诊断，分解会分摊交互作用，不能直接证明时序连续性或语义干扰。全部比较按视频配对重采样 4,000 次，未校正多重比较。
+
+
+**怎样判断额外驻留行的作用**。主比较为 `E0-DD → Dfull` 和 `E0-RR → Rfull`。每对保持同一接入轨迹、GDN、卷积、问题位置和召回行，仅在右侧加回目标之外的驻留 KV。负值表示该组额外内容令准确率下降。报告同时计算两路收益之差，用 `Eself-D → Dself` 和 `Eself-R → Rself` 检查独立检索下的结果。各对照的回答长度可能不同，需结合等长三因素分解判断。
+
+**行号与计时**。0 帧指不额外保留任何近期行，含通常保护的最后五帧。已驻留的召回目标仍参与回答，故 E0 和 Eself 均恰好是 3 + 96 × 2 × 44 = 8,451 行。T 组对相同目标和最近 N 帧取并集，DeltaS 已卸载的近期行也从归档补齐。所有分支按原位置排序并独立作答，G0 保留视频接入后的状态和原问题位置，不能当作纯文本基线。结果逐题保存目标行号的压缩差分、分支行号校验值和计时。新增表的时延为缓存组装至回答，不含共享探测与检索。KV 容量只统计回答前全注意力张量，不含主流、状态或暂存。
 
 ### OVO-S-Bench L2 的 DeltaS 换入实验
 

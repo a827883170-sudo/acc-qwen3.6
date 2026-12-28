@@ -10,9 +10,18 @@ from types import SimpleNamespace
 
 import lvbench_p13a as cli
 import torch
-from lvbench_p12_policy import FRAME, SINK, SMALL
+from lvbench_p12_policy import FRAME, SINK, SMALL, digest
 from lvbench_p13a_eval import Study, hybrid, matched
 from lvbench_p13a_report import CUBE, delta, shapley
+from lvbench_p13a_views import (
+    PREFIX,
+    TAILS,
+    TARGET_ROWS,
+    ablations,
+    decode_target,
+    encode_target,
+    target_view,
+)
 from test_history import Tokens
 from test_ovos import item
 
@@ -30,6 +39,27 @@ class P13ATests(unittest.TestCase):
         for s in "DR":
             self.assertTrue(set(m["common"]) <= set(m[s]) <= hot[s] | c)
             self.assertEqual(len(m[s]), min(len(x | c) for x in hot.values()))
+
+    def test_history_only_includes_hot_targets_and_deduplicates_tail(self):
+        clock = SINK + FRAME * 300
+        c = {SINK + i * FRAME + k for i in range(108, 300) for k in range(44)}
+        record = {"target_hash": digest(c), "target_gaps": encode_target(c)}
+        self.assertEqual(decode_target(record, clock), c)
+        ids = target_view(c, clock)
+        self.assertEqual(ids, PREFIX + sorted(c))
+        self.assertEqual(len(ids), 8451)
+        self.assertNotIn(clock - 1, ids)
+        for n in TAILS:
+            view = target_view(c, clock, n)
+            self.assertEqual(len(view), 8451 + n * (FRAME - 44))
+            self.assertEqual(
+                view, sorted(set(ids) | set(range(clock - n * FRAME, clock)))
+            )
+        record["target_hash"] = "bad"
+        with self.assertRaises(ValueError):
+            decode_target(record, clock)
+        with self.assertRaises(ValueError):
+            target_view(c, clock, 50)
 
     def test_hybrid_does_not_modify_donor(self):
         def stream(k):
@@ -104,7 +134,27 @@ class P13ATests(unittest.TestCase):
             data.update(fingerprint="t", source="x" * 64)
             cli.validate(data, cfg, info)
             r = data["records"][0]
-            self.assertEqual(len(r["modes"]), 16)
+            self.assertEqual(len(r["modes"]), 34)
+            m = r["modes"]
+            self.assertTrue(ablations(True) <= m.keys())
+            self.assertEqual(len(ablations(False)), 16)
+            self.assertEqual(
+                len({m["E0-" + k + g]["view_hash"] for k in "DR" for g in "DR"}), 1
+            )
+            for s in "DR":
+                self.assertEqual(m["G0-" + s]["past_tokens"], SINK)
+                self.assertEqual(m["G0-" + s]["bytes"], 0)
+                self.assertEqual(m["G0-" + s]["removed"], SMALL - SINK)
+                for only, full in (
+                    ("E0-" + s + s, s + "full"),
+                    ("Eself-" + s, s + "self"),
+                ):
+                    self.assertEqual(m[only]["past_tokens"], SINK + TARGET_ROWS)
+                    self.assertEqual(m[only]["restored"], m[full]["restored"])
+                for n in TAILS:
+                    self.assertEqual(
+                        m[f"T{n}-D"]["view_hash"], m[f"T{n}-R"]["view_hash"]
+                    )
             for s in "DR":
                 self.assertEqual(
                     r["modes"][s + "self"]["probe"], r["modes"][s + "0"]["prediction"]
@@ -124,6 +174,15 @@ class P13ATests(unittest.TestCase):
             out = json.loads((root / "report.json").read_text())
             self.assertTrue(out["complete"])
             self.assertIn("Dself->Rself", out["effects"])
+            self.assertIn("E0-RR->Rfull", out["effects"])
+            self.assertIn("Eself-D->Dself", out["effects"])
+            self.assertEqual(out["views"]["E0-DD"]["rows"], 8451)
+            for name in ("E0-DD", "T40-D", "G0-R", "Eself-R"):
+                original = m[name]["view_hash"]
+                m[name]["view_hash"] = "bad"
+                with self.assertRaises(ValueError):
+                    cli.validate(data, cfg, info)
+                m[name]["view_hash"] = original
             r["modes"]["RDR"]["view_hash"] = "bad"
             with self.assertRaises(ValueError):
                 cli.validate(data, cfg, info)

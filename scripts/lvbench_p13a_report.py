@@ -9,8 +9,10 @@ import lvbench_p12_report as previous
 from lvbench_answer_report import contrast
 from lvbench_p0_report import atomic, latency
 from lvbench_p12_policy import CAP, FRAME, SINK, SMALL, digest, protected
+from lvbench_p13a_views import PREFIX, TAILS, ablations, decode_target, target_view
 
-STUDY = "lvbench-p13a-v1"
+LEGACY = "lvbench-p13a-v1"
+STUDY = "lvbench-p13a-e0-v2"
 CUBE = ["".join(x) for x in itertools.product("DR", repeat=3)]
 
 
@@ -175,9 +177,112 @@ def audit(root, out):
     save(out, "audit", lines, {"effects": effects, "strata": strata})
 
 
+def check_views(r, hot, clock, unit, online):
+    """Reconstruct absolute row sets on CPU when saving, resuming and reporting."""
+    target = decode_target(r, clock)
+    modes = r["modes"]
+
+    def check(key, s, ids):
+        v = modes[key]
+        restored = len(set(ids).difference(hot[s]))
+        if not (
+            v["view_hash"] == digest(ids)
+            and v["past_tokens"] == len(ids)
+            and v["restored"] == restored
+            and v["bytes"] == restored * unit
+            and v["removed"] == SMALL + restored - len(ids)
+        ):
+            raise ValueError(
+                f"Incorrect KV rows or transfer for {key} {r['question_id']}"
+            )
+
+    evidence = target_view(target, clock)
+    for s in "DR":
+        check("G0-" + s, s, PREFIX)
+        if modes["G0-" + s]["after"] != 0:
+            raise ValueError("G0 contains visual evidence")
+        for state in "DR":
+            check(f"E0-{s}{state}", s, evidence)
+        check(s + "full", s, sorted(target | hot[s]))
+        if online:
+            own = decode_target(r["own"][s], clock)
+            check("Eself-" + s, s, target_view(own, clock))
+            check(s + "self", s, sorted(own | hot[s]))
+            v = modes["Eself-" + s]
+            if not (
+                v["retrieval_ms"] == modes[s + "self"]["retrieval_ms"]
+                and math.isclose(v["query_ms"], v["answer_ms"] + v["retrieval_ms"])
+            ):
+                raise ValueError("Self branches must share retrieval")
+    for n in TAILS:
+        ids = target_view(target, clock, n)
+        for s in "DR":
+            check(f"T{n}-{s}", s, ids)
+
+
+def summarize_views(rows, seed, online, unit, lines, effects, pair):
+    lines.extend(
+        [
+            "E0 仅固定目标，两个字母依次为 KV、GDN 来源。G0 无视觉 KV，仍保留前缀、GDN 和卷积。T 加最近完整帧。",
+            "分支 正确 准确率% 回答前行数均值 KV/H2D均值MiB 组装含回答P50/P95ms（不含检索）",
+        ]
+    )
+    keys = ["G0-D", "G0-R", "E0-DD", "E0-DR", "E0-RD", "E0-RR", "Dfull", "Rfull"]
+    if online:
+        keys += ["Eself-D", "Eself-R", "Dself", "Rself"]
+    keys += [f"T{n}-{s}" for n in TAILS for s in "DR"]
+    metrics = {}
+    for key in keys:
+        values = [r["modes"][key] for r in rows]
+        count = sum(correct(r, key) for r in rows)
+        m = metrics[key] = {
+            "correct": count,
+            "accuracy_pct": 100 * count / len(rows),
+            "rows": mean(v["past_tokens"] for v in values),
+            "kv_MiB": mean(v["past_tokens"] for v in values) * unit / 2**20,
+            "h2d_MiB": mean(v["bytes"] for v in values) / 2**20,
+            "answer_ms": latency([v["answer_ms"] for v in values]),
+        }
+        if "query_ms" in values[0]:
+            m["query_ms"] = latency([v["query_ms"] for v in values])
+        lines.append(
+            f"{key} {count} {m['accuracy_pct']:.2f} {m['rows']:.1f} {m['kv_MiB']:.1f}/{m['h2d_MiB']:.1f} {m['answer_ms'][0]:.1f}/{m['answer_ms'][1]:.1f}"
+        )
+    lines.append("主对照 加回各自驻留行。负值表示此次加入降低准确率。")
+    pair("E0-DD", "Dfull")
+    pair("E0-RR", "Rfull")
+    effects["hot_interaction"] = delta(
+        rows, ["Rfull", "E0-DD"], ["Dfull", "E0-RR"], seed
+    )
+    lines.append("加回驻留行的收益差 R−D " + describe(effects["hot_interaction"]))
+    pair("G0-D", "G0-R")
+    for s in "DR":
+        base = "E0-" + s + s
+        pair("G0-" + s, base)
+        pair(base, s + "common")
+    pair("E0-DD", "E0-RR")
+    for s in "DR":
+        pair("E0-D" + s, "E0-R" + s)
+        pair("E0-" + s + "D", "E0-" + s + "R")
+    if online:
+        for s in "DR":
+            pair("Eself-" + s, s + "self")
+            pair("E0-" + s + s, "Eself-" + s)
+        pair("Eself-D", "Eself-R")
+    lines.append("最近帧曲线 相对同轨迹0帧，重叠行已去重。D轨迹从归档补齐近期缺失行。")
+    for n in TAILS:
+        for s in "DR":
+            pair("E0-" + s + s, f"T{n}-{s}")
+    return metrics
+
+
 def validate(d, cfg, g):
     online = cfg["online"]
     names = set(CUBE) | {s + k for s in "DR" for k in ("0", "full", "common")}
+    if cfg["study"] == STUDY:
+        names.update(ablations(online))
+        if d["kv_row_bytes"] <= 0:
+            raise ValueError("Invalid KV row size")
     if online:
         names.update(("Dself", "Rself"))
     if (
@@ -199,6 +304,7 @@ def validate(d, cfg, g):
             raise ValueError("Invalid small stream")
         if s == "R" and hot[SINK:] != list(range(clock - SMALL + SINK, clock)):
             raise ValueError("Not a Recent stream")
+    resident = {s: set(d["hot"][s]) for s in "DR"}
     for r in d["records"]:
         m = r["modes"]
         if (
@@ -242,6 +348,8 @@ def validate(d, cfg, g):
                     raise ValueError("Bad self retrieval")
             if len({m[k]["view_hash"] for k in CUBE if k[-1] == s}) != 1:
                 raise ValueError("Changed mask during intervention")
+        if cfg["study"] == STUDY:
+            check_views(r, resident, clock, d["kv_row_bytes"], online)
         sizes = {m[k]["past_tokens"] for k in CUBE}
         if (
             sizes != {min(m[s + "full"]["past_tokens"] for s in "DR")}
@@ -252,7 +360,7 @@ def validate(d, cfg, g):
 
 def report(root):
     cfg = json.loads((root / "manifest.json").read_text())
-    if cfg["study"] != STUDY:
+    if cfg["study"] not in (STUDY, LEGACY):
         raise ValueError("Expected P1-3A")
     videos = []
     for g in cfg["groups"]:
@@ -301,6 +409,14 @@ def report(root):
         pair("Rfull", "Rself")
         effects["retrieval"] = delta(rows, ["Rself", "Dfull"], ["Dself", "Rfull"], seed)
         lines.append("改为自身检索后 R−D 差值变化 " + describe(effects["retrieval"]))
+    metrics = {}
+    if cfg["study"] == STUDY:
+        units = {d["kv_row_bytes"] for d in videos}
+        if len(units) != 1:
+            raise ValueError("KV geometry changed between videos")
+        metrics = summarize_views(
+            rows, seed, cfg["online"], units.pop(), lines, effects, pair
+        )
     lines.append(
         "等长对照准确率% "
         + " ".join(f"{k}={100 * mean(correct(r, k) for r in rows):.2f}" for k in CUBE)
@@ -325,5 +441,10 @@ def report(root):
         root,
         "report" if complete else "partial",
         lines,
-        {"complete": complete, "effects": effects, "questions": len(rows)},
+        {
+            "complete": complete,
+            "effects": effects,
+            "questions": len(rows),
+            "views": metrics,
+        },
     )
